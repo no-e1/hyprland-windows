@@ -797,9 +797,22 @@ button.tb-app.pressing image { transform: scale(0.8); transition: transform 70ms
 button.tb-app.lifted image { transform: scale(1.18); transition: transform 140ms ease-out; }
 /* several windows of the app: when the button is lit (in front, hovered) a
    second card peeks out behind it on the right, like Windows 11's stacked
-   look (without the button's own background it looked like a loose line) */
+   look: the card in front with a faint edge, a 2 px gap, then 3 px of the
+   card behind (1 px shorter at top and bottom, rounded). All of it stays
+   within the 40 px of the normal background: the card in front gets 5 px
+   narrower on the right, the icon stays where it was.
+   Card in front 35 px (8 + 24 + 3 padding), the gap a transparent right
+   border the background stops at, the card behind a shadow beyond it;
+   the wider right margin keeps the button's place (1 + 37 + 4 = 42) */
 button.tb-app.multi:hover,
-button.tb-app.multi.active { box-shadow: 4px 0 0 -3px rgba(255, 255, 255, 0.07); }
+button.tb-app.multi.active {
+    padding-right: 3px;
+    border-right: 2px solid transparent;
+    margin-right: 4px;
+    background-clip: padding-box;
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.035),
+                4px 0 0 -1px rgba(255, 255, 255, 0.07);
+}
 .dash {
     min-width: 6px;
     min-height: 3px;
