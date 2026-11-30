@@ -21,6 +21,8 @@ mkdir -p "$HOME/.local/bin" "$HOME/.local/share/applications"
 ln -sf "$REPO/hypr/winshell/winterm.py" "$HOME/.local/bin/winterm"
 ln -sf "$REPO/applications/winterm.desktop" "$HOME/.local/share/applications/winterm.desktop"
 ln -sf "$REPO/applications/spotify.desktop" "$HOME/.local/share/applications/spotify.desktop"   # sharp on Wayland
+ln -sf "$REPO/hypr/scripts/steam.sh" "$HOME/.local/bin/steam"                                  # Steam sharp at 200 %
+ln -sf "$REPO/applications/steam.desktop" "$HOME/.local/share/applications/steam.desktop"
 
 icons="$HOME/.local/share/icons/hicolor/scalable/status"
 mkdir -p "$icons"

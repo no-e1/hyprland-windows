@@ -899,9 +899,11 @@ class Switcher:
         card_w = self.W + 24 + 6                # card padding + border, column spacing
         card_h = self.H + 70
         fit = max(1, min(self.PER_LINE, int((mon_w * 0.92 - 28) // card_w)))
-        # full rows of up to PER_LINE (9 windows: 4 + 4 + 1)
+        # as few rows as fit, the cards spread evenly over them
+        # (5 windows: 3 + 2, 7: 4 + 3, 9: 3 + 3 + 3 – not 4 + 4 + 1)
         n = max(1, len(self.items))
-        per_line = min(n, fit)
+        rows = -(-n // fit)
+        per_line = -(-n // rows)
         self.per_line = per_line
         self.flow.set_min_children_per_line(per_line)
         self.flow.set_max_children_per_line(per_line)

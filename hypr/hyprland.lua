@@ -180,6 +180,13 @@ hl.animation(WORKSPACE_ANIM)
 hl.config({ render = { cm_auto_hdr = 0 } })
 
 ---------------------------------------------------------------------
+-- XWayland apps (Steam, games) are not stretched at 200 %: stretched they
+-- are drawn at half resolution and come out pixelated. They get the real
+-- pixels and scale themselves (Steam: scripts/steam.sh)
+---------------------------------------------------------------------
+hl.config({ xwayland = { force_zero_scaling = true } })
+
+---------------------------------------------------------------------
 -- Input
 ---------------------------------------------------------------------
 hl.config({
