@@ -16,7 +16,8 @@ starts hyprlock instead – the screen never ends up unlocked or stuck.
                              (lock.sh keeps one ready, so Win + L is instant)
   lockscreen.py --preview    show it in a normal window, nothing is locked
                              (add "signin" to start at the sign-in step,
-                             "fpdemo" to play the fingerprint animations)
+                             "fpdemo" to play the fingerprint animations:
+                             touch, not recognized, touch, recognized)
 """
 import ctypes
 import ctypes.util
@@ -32,6 +33,12 @@ import gi
 gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
 from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
+
+try:                                    # the fingerprint show (fingerfx.py); without it
+    from fingerfx import FingerprintFX, LockFX  # a plain fingerprint symbol, the lock still works
+except Exception as e:                  # noqa: BLE001
+    print("lockscreen: no fingerprint animation:", e, file=sys.stderr)
+    FingerprintFX = LockFX = None
 
 PREVIEW = "--preview" in sys.argv
 STANDBY = "--standby" in sys.argv
@@ -130,9 +137,9 @@ class Fingerprint:
         "verify-remove-and-retry": "Lift your finger and try again",
     }
 
-    def __init__(self, on_match, on_message, on_ready=None, on_fail=None):
+    def __init__(self, on_match, on_message, on_ready=None, on_fail=None, on_touch=None):
         self.on_match, self.on_message = on_match, on_message
-        self.on_ready, self.on_fail = on_ready, on_fail
+        self.on_ready, self.on_fail, self.on_touch = on_ready, on_fail, on_touch
         self.dev = None
         self.closed = False
         threading.Thread(target=self.open, daemon=True).start()
@@ -161,6 +168,7 @@ class Fingerprint:
             return False
         self.dev = dev
         dev.connect("g-signal", self.on_signal)
+        dev.connect("g-properties-changed", self.on_props)
         self.verify()
         if self.on_ready:
             self.on_ready()
@@ -178,6 +186,12 @@ class Fingerprint:
             dev.call_finish(res)
         except GLib.Error as e:
             print("lockscreen: fingerprint:", e.message, file=sys.stderr)
+
+    def on_props(self, _proxy, changed, _invalidated):
+        """finger-present (fprintd 1.92+): a finger lies on the reader."""
+        present = changed.unpack().get("finger-present")
+        if present is not None and self.on_touch and not self.closed:
+            self.on_touch(bool(present))
 
     def on_signal(self, _proxy, _sender, name, params):
         if name != "VerifyStatus" or self.closed:
@@ -246,34 +260,47 @@ CSS = """
 window.lock { background: transparent; }
 .lock-root { background: #18181c; opacity: 0; transition: opacity 240ms ease-out; }
 .lock-root.shown { opacity: 1; }
-.lock-root.leaving { opacity: 0; transition: opacity 260ms ease-in; }
-/* fingerprint (Windows Hello): pulses while waiting, shakes red when not
-   recognized, pops into a green check when it is */
-.fp-box { margin-top: 14px; margin-bottom: 4px; }
-.fp-low { margin-bottom: 56px; transition: opacity 220ms ease-out; }
+.lock-root.leaving { opacity: 0; transform: scale(1.35); transition: opacity 260ms ease-in, transform 260ms ease-in; }
+/* the show (fingerfx.py): the screen shakes when the finger is wrong, and
+   punches in at the boom when it's right */
+@keyframes fx-shake {
+    0%   { transform: translate(0, 0); }
+    10%  { transform: translate(-22px, 6px) rotate(-0.6deg); }
+    20%  { transform: translate(18px, -8px) rotate(0.5deg); }
+    30%  { transform: translate(-16px, 4px); }
+    45%  { transform: translate(12px, -3px) rotate(0.3deg); }
+    60%  { transform: translate(-8px, 2px); }
+    75%  { transform: translate(5px, 0); }
+    100% { transform: translate(0, 0); }
+}
+.lock-root.fx-shake { animation: fx-shake 600ms ease-out; }
+@keyframes fx-boom {
+    0%   { transform: scale(1); }
+    18%  { transform: scale(1.06); }
+    40%  { transform: scale(0.985); }
+    100% { transform: scale(1.02); }
+}
+.lock-root.fx-boom { animation: fx-boom 700ms ease-out forwards; }
+/* neon clock and name that glitch now and then */
+@keyframes fx-neon {
+    0%, 100% { text-shadow: 0 0 12px rgba(76, 194, 255, 0.9), 0 0 38px rgba(76, 194, 255, 0.55), 0 0 80px rgba(255, 56, 210, 0.35); }
+    50%      { text-shadow: 0 0 18px rgba(76, 194, 255, 1), 0 0 60px rgba(76, 194, 255, 0.7), 0 0 120px rgba(255, 56, 210, 0.5); }
+}
+@keyframes fx-glitch {
+    0%, 91%, 100% { transform: none; }
+    92% { transform: translate(-6px, 0) skewX(-12deg); text-shadow: 6px 0 rgba(255, 30, 80, 0.9), -6px 0 rgba(30, 230, 255, 0.9); }
+    93% { transform: translate(8px, -2px) skewX(8deg); text-shadow: -8px 0 rgba(255, 30, 80, 0.9), 8px 0 rgba(30, 230, 255, 0.9); }
+    94% { transform: translate(-3px, 2px); text-shadow: 3px 0 rgba(255, 30, 80, 0.9), -3px 0 rgba(30, 230, 255, 0.9); }
+    95% { transform: none; }
+    97% { transform: translate(4px, 0) skewX(-4deg); text-shadow: -4px 0 rgba(255, 30, 80, 0.8), 4px 0 rgba(30, 230, 255, 0.8); }
+}
+.clock, .date, .name { animation: fx-neon 2600ms ease-in-out infinite; }
+.stage1 .clock { animation: fx-neon 2600ms ease-in-out infinite, fx-glitch 5300ms linear infinite; }
+.name { animation: fx-neon 2600ms ease-in-out infinite, fx-glitch 7100ms linear infinite; }
+/* fingerprint (Windows Hello): fingerfx.py draws it and its animations */
+.fp-box { margin-top: 56px; margin-bottom: 34px; }
+.fp-low { margin-bottom: 90px; transition: opacity 220ms ease-out; }
 .signin .fp-low { opacity: 0; }
-@keyframes fp-pulse {
-    0%   { opacity: 0.55; }
-    50%  { opacity: 1; }
-    100% { opacity: 0.55; }
-}
-@keyframes fp-shake {
-    0%   { transform: translateX(0); }
-    15%  { transform: translateX(-7px); }
-    30%  { transform: translateX(6px); }
-    45%  { transform: translateX(-5px); }
-    60%  { transform: translateX(3px); }
-    75%  { transform: translateX(-2px); }
-    100% { transform: translateX(0); }
-}
-@keyframes fp-pop {
-    0%   { transform: scale(0.6); opacity: 0.3; }
-    60%  { transform: scale(1.12); opacity: 1; }
-    100% { transform: scale(1); opacity: 1; }
-}
-.fp.waiting { animation: fp-pulse 2000ms ease-in-out infinite; }
-.fp.shake { animation: fp-shake 420ms ease-out; }
-.fp.ok { animation: fp-pop 320ms ease-out; }
 .tint { background: rgba(0, 0, 0, 0.12); transition: background-color 300ms ease-out; }
 .signin .tint { background: rgba(0, 0, 0, 0.28); }
 .bg-blur { opacity: 0; transition: opacity 320ms ease-out; }
@@ -318,7 +345,8 @@ class LockScreen:
         self.face = os.path.join(CACHE, "face")
         self.blur_tex = None
         threading.Thread(target=self.make_blur, daemon=True).start()
-        self.fp = None if PREVIEW else Fingerprint(self.fp_match, self.say, self.fp_ready, self.fp_fail)
+        self.fp = None if PREVIEW else Fingerprint(self.fp_match, self.say, self.fp_ready, self.fp_fail,
+                                                   self.fp_touch)
         self.start_signin = start_signin
 
     # blurred copy of the background for the sign-in step (Pillow, small)
@@ -361,6 +389,14 @@ class LockScreen:
         tint = Gtk.Box(hexpand=True, vexpand=True)
         tint.add_css_class("tint")
         root.add_overlay(tint)
+        # the whole screen joins the show (fingerfx.LockFX): grid, plexus,
+        # waves, scanlines, HUD – it follows the fingerprint in front
+        fx_ref = {}
+        if LockFX:
+            layer = LockFX(lambda: (fx_ref["img"] if self.signin else fx_ref["low"]) if fx_ref else None,
+                           display_name().split()[0] if display_name() else USER)
+            root.add_overlay(layer)
+            fx_ref["layer"] = layer
 
         # 1. time and date
         s1 = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, halign=Gtk.Align.CENTER, valign=Gtk.Align.START)
@@ -392,8 +428,7 @@ class LockScreen:
         name.add_css_class("name")
         s2.append(name)
         # fingerprint (Windows Hello): shown once the reader is ready
-        fp_img = Gtk.Image(icon_name="win11-fingerprint", pixel_size=36)
-        fp_img.add_css_class("fp")
+        fp_img = self.fp_widget(120)
         fp_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, halign=Gtk.Align.CENTER)
         fp_box.add_css_class("fp-box")
         fp_box.append(fp_img)
@@ -414,14 +449,15 @@ class LockScreen:
 
         # the same fingerprint symbol at the bottom of the first screen (the
         # one with the clock); it goes with the clock when the sign-in comes
-        fp_low = Gtk.Image(icon_name="win11-fingerprint", pixel_size=32)
-        fp_low.add_css_class("fp")
+        fp_low = self.fp_widget(100)
         fp_low_box = Gtk.Box(halign=Gtk.Align.CENTER, valign=Gtk.Align.END)
         fp_low_box.add_css_class("fp-low")
         fp_low_box.append(fp_low)
         fp_low_box.set_can_target(False)
         fp_low_box.set_visible(False)
         root.add_overlay(fp_low_box)
+        if "layer" in fx_ref and FingerprintFX:
+            fx_ref["img"], fx_ref["low"] = fp_img, fp_low
 
         # Wi-Fi and battery, bottom right (just shown, not clickable)
         st = Gtk.Box(halign=Gtk.Align.END, valign=Gtk.Align.END)
@@ -443,46 +479,53 @@ class LockScreen:
         root.add_controller(click)
         screen = {"root": root, "clock": clock, "date": date, "entry": entry, "msg": msg,
                   "fp_box": fp_box, "fp_img": fp_img, "fp_low_box": fp_low_box,
-                  "fp_imgs": (fp_img, fp_low),
+                  "fp_imgs": (fp_img, fp_low) + ((fx_ref["layer"],) if "layer" in fx_ref else ()),
                   "blur": blur, "s1": s1, "s2": s2, "net": net, "bat": bat, "keys": keys}
         self.screens.append(screen)
         return root, keys
 
-    # ── fingerprint animations ──
+    # ── fingerprint animations (fingerfx.py) ──
+    @staticmethod
+    def fp_widget(size):
+        if FingerprintFX:
+            return FingerprintFX(size)
+        return Gtk.Image(icon_name="win11-fingerprint", pixel_size=size // 2)
+
+    def fp_each(self, fx, icon=None):
+        for s in self.screens:
+            for w in s["fp_imgs"]:
+                if isinstance(w, Gtk.Image):
+                    if icon:
+                        w.set_from_icon_name(icon)
+                else:
+                    fx(w)
+
     def fp_ready(self):
         for s in self.screens:
             s["fp_box"].set_visible(True)
             s["fp_low_box"].set_visible(True)
-            for img in s["fp_imgs"]:
-                img.add_css_class("waiting")            # slow pulse
+
+    def fp_touch(self, on):
+        self.fp_each(lambda w: w.set_touch(on))
 
     def fp_fail(self):
-        """Not recognized: red, a short shake, then back to waiting."""
+        """Not recognized: red glitch, shake, a red shockwave – then waiting again."""
+        self.fp_each(lambda w: (w.set_touch(False), w.set_state("fail")), "win11-fingerprint-fail")
         for s in self.screens:
-            for img in s["fp_imgs"]:
-                img.set_from_icon_name("win11-fingerprint-fail")
-                img.remove_css_class("waiting")
-                img.remove_css_class("shake")
-                GLib.timeout_add(16, lambda i=img: i.add_css_class("shake") and False)
-        GLib.timeout_add(900, self.fp_reset)
-
-    def fp_reset(self):
-        for s in self.screens:
-            for img in s["fp_imgs"]:
-                img.remove_css_class("shake")
-                img.set_from_icon_name("win11-fingerprint")
-                img.add_css_class("waiting")
-        return False
+            s["root"].remove_css_class("fx-shake")
+            GLib.timeout_add(16, lambda r=s["root"]: r.add_css_class("fx-shake") and False)
+            GLib.timeout_add(700, lambda r=s["root"]: r.remove_css_class("fx-shake") and False)
+        if not FingerprintFX:
+            GLib.timeout_add(900, lambda: self.fp_each(None, "win11-fingerprint") and False)
 
     def fp_match(self):
-        """Recognized: a green check pops in (where the symbol is), then unlock."""
+        """Recognized: green, flash, shockwaves, sparks, a check – then unlock."""
+        self.fp_each(lambda w: (w.set_touch(False), w.set_state("match")), "win11-fingerprint-ok")
         for s in self.screens:
-            for img in s["fp_imgs"]:
-                img.remove_css_class("waiting")
-                img.remove_css_class("shake")
-                img.set_from_icon_name("win11-fingerprint-ok")
-                img.add_css_class("ok")
-        GLib.timeout_add(420, lambda: self.unlock() and False)
+            GLib.timeout_add(int(FingerprintFX.BOOM * 1000) if FingerprintFX else 0,
+                             lambda r=s["root"]: r.add_css_class("fx-boom") and False)
+        wait = FingerprintFX.MATCH_UNLOCK_MS if FingerprintFX else 420
+        GLib.timeout_add(wait, lambda: self.unlock() and False)
 
     def fade_in(self):
         for s in self.screens:
@@ -674,7 +717,8 @@ class App(Gtk.Application):
         if PREVIEW and "fpdemo" in sys.argv:    # ready, not recognized, recognized
             sc = self.screen
             sc.unlock = lambda: None
-            for ms, fn in ((500, sc.fp_ready), (2500, sc.fp_fail), (4200, sc.fp_match)):
+            for ms, fn in ((500, sc.fp_ready), (2600, lambda: sc.fp_touch(True)), (3600, sc.fp_fail),
+                           (5600, lambda: sc.fp_touch(True)), (6600, sc.fp_match)):
                 GLib.timeout_add(ms, lambda f=fn: f() and False)
         return False                            # (as a signal handler: run once)
 
