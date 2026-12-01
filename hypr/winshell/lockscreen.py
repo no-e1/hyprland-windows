@@ -294,13 +294,25 @@ window.lock { background: transparent; }
     95% { transform: none; }
     97% { transform: translate(4px, 0) skewX(-4deg); text-shadow: -4px 0 rgba(255, 30, 80, 0.8), 4px 0 rgba(30, 230, 255, 0.8); }
 }
-.clock, .date, .name { animation: fx-neon 2600ms ease-in-out infinite; }
-.stage1 .clock { animation: fx-neon 2600ms ease-in-out infinite, fx-glitch 5300ms linear infinite; }
-.name { animation: fx-neon 2600ms ease-in-out infinite, fx-glitch 7100ms linear infinite; }
-/* fingerprint (Windows Hello): fingerfx.py draws it and its animations */
-.fp-box { margin-top: 56px; margin-bottom: 34px; }
-.fp-low { margin-bottom: 90px; transition: opacity 220ms ease-out; }
+/* Until the first key or finger it is a plain Windows lock screen: all of
+   the show only applies with .revealed (LockScreen.reveal) */
+.lock-root.revealed .clock, .lock-root.revealed .date, .lock-root.revealed .name { animation: fx-neon 2600ms ease-in-out infinite; }
+.lock-root.revealed .stage1 .clock { animation: fx-neon 2600ms ease-in-out infinite, fx-glitch 5300ms linear infinite; }
+.lock-root.revealed .stage2 .name { animation: fx-neon 2600ms ease-in-out infinite, fx-glitch 7100ms linear infinite; }
+/* fingerprint (Windows Hello): a quiet pulsing symbol – revealed, fingerfx.py draws it */
+.fp-box { margin-top: 14px; margin-bottom: 4px; }
+.fp-low { margin-bottom: 56px; transition: opacity 220ms ease-out; }
+.lock-root.revealed .fp-box { margin-top: 56px; margin-bottom: 34px; }
+.lock-root.revealed .fp-low { margin-bottom: 90px; }
+@keyframes fp-pulse {
+    0%   { opacity: 0.55; }
+    50%  { opacity: 1; }
+    100% { opacity: 0.55; }
+}
+.fp-plain { animation: fp-pulse 2000ms ease-in-out infinite; }
 .signin .fp-low { opacity: 0; }
+/* the fake FBI identification (fingerfx.py) takes the whole stage */
+.lock-root.verifying .stage1, .lock-root.verifying .stage2, .lock-root.verifying .fp-low { opacity: 0; transition: opacity 200ms ease-out; }
 .tint { background: rgba(0, 0, 0, 0.12); transition: background-color 300ms ease-out; }
 .signin .tint { background: rgba(0, 0, 0, 0.28); }
 .bg-blur { opacity: 0; transition: opacity 320ms ease-out; }
@@ -323,9 +335,53 @@ entry.password, passwordentry.password {
     box-shadow: none; outline: none;
 }
 passwordentry.password:focus-within { border-color: rgba(255, 255, 255, 0.7); }
+.lock-root.revealed passwordentry.password {
+    min-width: 320px; min-height: 38px;
+    caret-color: #ff38d2;
+    font-family: "JetBrains Mono", monospace; letter-spacing: 3px;
+    background: rgba(4, 6, 20, 0.72);
+    border: 1px solid rgba(76, 194, 255, 0.75); border-radius: 4px;
+    box-shadow: 0 0 14px rgba(76, 194, 255, 0.45), inset 0 0 12px rgba(76, 194, 255, 0.18);
+    outline: none;
+}
+.lock-root.revealed passwordentry.password:focus-within {
+    border-color: rgba(140, 220, 255, 1);
+    box-shadow: 0 0 22px rgba(76, 194, 255, 0.7), 0 0 60px rgba(255, 56, 210, 0.3), inset 0 0 14px rgba(76, 194, 255, 0.25);
+}
+/* every key: the field flashes, the screen kicks (two classes take turns
+   so the animation starts again on every key) */
+@keyframes fx-hit-a {
+    0%   { box-shadow: 0 0 40px rgba(255, 56, 210, 1), 0 0 110px rgba(76, 194, 255, 0.8), inset 0 0 30px rgba(255, 255, 255, 0.5);
+           border-color: white; }
+    100% { box-shadow: 0 0 22px rgba(76, 194, 255, 0.7), 0 0 60px rgba(255, 56, 210, 0.3), inset 0 0 14px rgba(76, 194, 255, 0.25); }
+}
+@keyframes fx-hit-b {
+    0%   { box-shadow: 0 0 40px rgba(255, 56, 210, 1), 0 0 110px rgba(76, 194, 255, 0.8), inset 0 0 30px rgba(255, 255, 255, 0.5);
+           border-color: white; }
+    100% { box-shadow: 0 0 22px rgba(76, 194, 255, 0.7), 0 0 60px rgba(255, 56, 210, 0.3), inset 0 0 14px rgba(76, 194, 255, 0.25); }
+}
+.lock-root.revealed passwordentry.password.hit-a { animation: fx-hit-a 260ms ease-out; }
+.lock-root.revealed passwordentry.password.hit-b { animation: fx-hit-b 260ms ease-out; }
+@keyframes fx-kick-a {
+    0%   { transform: translate(0, 0); }
+    25%  { transform: translate(-5px, 3px); }
+    50%  { transform: translate(4px, -2px); }
+    100% { transform: translate(0, 0); }
+}
+@keyframes fx-kick-b {
+    0%   { transform: translate(0, 0); }
+    25%  { transform: translate(-5px, 3px); }
+    50%  { transform: translate(4px, -2px); }
+    100% { transform: translate(0, 0); }
+}
+.lock-root.kick-a { animation: fx-kick-a 140ms ease-out; }
+.lock-root.kick-b { animation: fx-kick-b 140ms ease-out; }
+.lock-root.kick-del { animation: fx-shake 220ms ease-out; }
 passwordentry.password text placeholder { color: rgba(255, 255, 255, 0.72); }
 passwordentry.password image { color: white; }
 .message { color: rgba(255, 255, 255, 0.92); font-family: Inter; font-size: 13px; margin-top: 16px; }
+.lock-root.revealed .avatar { box-shadow: 0 0 30px rgba(76, 194, 255, 0.6), 0 0 80px rgba(255, 56, 210, 0.35); }
+.lock-root.revealed .message { font-family: "JetBrains Mono", monospace; letter-spacing: 1px; text-shadow: 0 0 10px rgba(76, 194, 255, 0.9); }
 .message.error { color: white; font-weight: 600; }
 
 .status { margin: 0 26px 22px 0; }
@@ -431,7 +487,11 @@ class LockScreen:
         fp_img = self.fp_widget(120)
         fp_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, halign=Gtk.Align.CENTER)
         fp_box.add_css_class("fp-box")
+        fp_plain = Gtk.Image(icon_name="win11-fingerprint", pixel_size=36)   # until revealed
+        fp_plain.add_css_class("fp-plain")
+        fp_box.append(fp_plain)
         fp_box.append(fp_img)
+        fp_img.set_visible(not FingerprintFX)
         fp_box.set_visible(False)
         s2.append(fp_box)
         entry = None
@@ -439,7 +499,8 @@ class LockScreen:
             entry = Gtk.PasswordEntry(show_peek_icon=True, placeholder_text="Password", halign=Gtk.Align.CENTER)
             entry.add_css_class("password")
             entry.connect("activate", lambda e: self.try_password(e.get_text()))
-            entry.connect("changed", lambda e: self.touch())
+            entry.connect("changed", self.on_changed)
+            entry.last_len = 0
             s2.append(entry)
         msg = Gtk.Label(wrap=True, justify=Gtk.Justification.CENTER, max_width_chars=48)
         msg.add_css_class("message")
@@ -452,12 +513,17 @@ class LockScreen:
         fp_low = self.fp_widget(100)
         fp_low_box = Gtk.Box(halign=Gtk.Align.CENTER, valign=Gtk.Align.END)
         fp_low_box.add_css_class("fp-low")
+        fp_low_plain = Gtk.Image(icon_name="win11-fingerprint", pixel_size=32)
+        fp_low_plain.add_css_class("fp-plain")
+        fp_low_box.append(fp_low_plain)
         fp_low_box.append(fp_low)
+        fp_low.set_visible(not FingerprintFX)
         fp_low_box.set_can_target(False)
         fp_low_box.set_visible(False)
         root.add_overlay(fp_low_box)
         if "layer" in fx_ref and FingerprintFX:
             fx_ref["img"], fx_ref["low"] = fp_img, fp_low
+            fx_ref["layer"].bind(entry=entry, avatar=av_box, active=lambda: self.signin)
 
         # Wi-Fi and battery, bottom right (just shown, not clickable)
         st = Gtk.Box(halign=Gtk.Align.END, valign=Gtk.Align.END)
@@ -480,6 +546,7 @@ class LockScreen:
         screen = {"root": root, "clock": clock, "date": date, "entry": entry, "msg": msg,
                   "fp_box": fp_box, "fp_img": fp_img, "fp_low_box": fp_low_box,
                   "fp_imgs": (fp_img, fp_low) + ((fx_ref["layer"],) if "layer" in fx_ref else ()),
+                  "fp_plain": (fp_plain, fp_low_plain), "fp_fx": (fp_img, fp_low),
                   "blur": blur, "s1": s1, "s2": s2, "net": net, "bat": bat, "keys": keys}
         self.screens.append(screen)
         return root, keys
@@ -506,10 +573,13 @@ class LockScreen:
             s["fp_low_box"].set_visible(True)
 
     def fp_touch(self, on):
+        if on:
+            self.reveal()
         self.fp_each(lambda w: w.set_touch(on))
 
     def fp_fail(self):
         """Not recognized: red glitch, shake, a red shockwave – then waiting again."""
+        self.reveal()
         self.fp_each(lambda w: (w.set_touch(False), w.set_state("fail")), "win11-fingerprint-fail")
         for s in self.screens:
             s["root"].remove_css_class("fx-shake")
@@ -517,9 +587,48 @@ class LockScreen:
             GLib.timeout_add(700, lambda r=s["root"]: r.remove_css_class("fx-shake") and False)
         if not FingerprintFX:
             GLib.timeout_add(900, lambda: self.fp_each(None, "win11-fingerprint") and False)
+        elif self.layers() and not getattr(self, "matching", False):
+            # the red scan and the ✂ take the stage for a moment
+            for s in self.screens:
+                s["root"].add_css_class("verifying")
+            self.deny_id = getattr(self, "deny_id", 0) + 1
+            GLib.timeout_add(int(LockFX.DENY_S * 1000), lambda n=self.deny_id: self.deny_done(n) and False)
+
+    def deny_done(self, n):
+        if n == self.deny_id and not getattr(self, "matching", False):
+            for s in self.screens:
+                s["root"].remove_css_class("verifying")
+            entry = next((s["entry"] for s in self.screens if s["entry"]), None)
+            if entry and self.signin:
+                entry.grab_focus()
 
     def fp_match(self):
-        """Recognized: green, flash, shockwaves, sparks, a check – then unlock."""
+        """Recognized: first the fake FBI identification (fingerprint,
+        retina, face, DNA, anatomy, databases – fingerfx.LockFX "verify"),
+        the casino bonus round with SIX SEVEN, then the boom, then unlock."""
+        if getattr(self, "matching", False):
+            return
+        self.matching = True
+        self.reveal()
+        layers = self.layers()
+        if not layers:
+            self.fp_boom()
+            return
+        self.fp_each(lambda w: w.set_state("verify") if isinstance(w, LockFX) else w.set_touch(True))
+        for s in self.screens:                  # the panel takes the stage
+            s["root"].add_css_class("verifying")
+        GLib.timeout_add(int(LockFX.VERIFY_S * 1000), lambda: self.fp_casino() and False)
+
+    def fp_casino(self):
+        """The casino bonus round and SIX SEVEN, then the boom."""
+        for layer in self.layers():
+            layer.set_state("casino")
+        GLib.timeout_add(int(LockFX.CASINO_S * 1000), lambda: self.fp_boom() and False)
+
+    def fp_boom(self):
+        """Green, flash, shockwaves, sparks, a check – then unlock."""
+        for s in self.screens:
+            s["root"].remove_css_class("verifying")
         self.fp_each(lambda w: (w.set_touch(False), w.set_state("match")), "win11-fingerprint-ok")
         for s in self.screens:
             GLib.timeout_add(int(FingerprintFX.BOOM * 1000) if FingerprintFX else 0,
@@ -608,6 +717,54 @@ class LockScreen:
         self.touch()
         return False
 
+    # ── the reveal: a plain Windows lock screen until the first key / finger ──
+    def reveal(self):
+        if getattr(self, "revealed", False) or not FingerprintFX:
+            return
+        self.revealed = True
+        for s in self.screens:
+            s["root"].add_css_class("revealed")
+            for w in s["fp_plain"]:
+                w.set_visible(False)
+            for w in s["fp_fx"]:
+                w.set_visible(True)
+            r = s["root"]
+            r.remove_css_class("fx-shake")
+            GLib.timeout_add(16, lambda r=r: r.add_css_class("fx-shake") and False)
+            GLib.timeout_add(700, lambda r=r: r.remove_css_class("fx-shake") and False)
+        for layer in self.layers():
+            layer.reveal()
+
+    # ── the password power mode (fingerfx.LockFX.key) ──
+    def layers(self):
+        return [w for s in self.screens for w in s["fp_imgs"] if LockFX and isinstance(w, LockFX)]
+
+    def on_changed(self, e):
+        self.touch()
+        n = len(e.get_text())
+        last, e.last_len = e.last_len, n
+        if n > last:
+            kind = "type"
+            self.reveal()
+        elif n < last and n > 0:
+            kind = "delete"
+        else:
+            return
+        for layer in self.layers():
+            layer.key(kind, n)
+        for s in self.screens:                          # the screen kicks
+            r = s["root"]
+            a, b = ("kick-a", "kick-b") if r.has_css_class("kick-b") or not r.has_css_class("kick-a") else ("kick-b", "kick-a")
+            r.remove_css_class(b)
+            r.add_css_class(a)
+            if kind == "delete":
+                r.add_css_class("kick-del")
+                GLib.timeout_add(220, lambda r=r: r.remove_css_class("kick-del") and False)
+        if e.has_css_class("hit-a"):
+            e.remove_css_class("hit-a"); e.add_css_class("hit-b")
+        else:
+            e.remove_css_class("hit-b"); e.add_css_class("hit-a")
+
     def say(self, text, error=False):
         for s in self.screens:
             s["msg"].set_text(text)
@@ -616,8 +773,13 @@ class LockScreen:
     def try_password(self, pw):
         if self.busy or not pw:
             return
-        if PREVIEW:
-            self.say("Preview – nothing to unlock")
+        self.reveal()
+        for layer in self.layers():
+            layer.key("submit", len(pw))
+        if PREVIEW:                                     # the demo: "meme" is right
+            self.busy = True
+            self.say("Checking…")
+            GLib.timeout_add(900, lambda: self.checked(pw == "meme") and False)
             return
         self.busy = True
         entry = next((s["entry"] for s in self.screens if s["entry"]), None)
@@ -635,13 +797,19 @@ class LockScreen:
         entry = next((s["entry"] for s in self.screens if s["entry"]), None)
         if ok:
             self.say("Welcome")
-            self.unlock()
+            if FingerprintFX:                           # the full show, then unlock
+                self.fp_match()
+            else:
+                self.unlock()
             return False
         if entry:
             entry.set_sensitive(True)
+            entry.last_len = 0
             entry.set_text("")
             entry.grab_focus()
         self.say("The password is incorrect. Try again.", error=True)
+        if FingerprintFX:
+            self.fp_fail()
         return False
 
     def unlock(self):
@@ -714,6 +882,25 @@ class App(Gtk.Application):
         GLib.timeout_add_seconds(10, self.screen.update_status)
         if self.screen.start_signin:
             GLib.timeout_add(300, lambda: self.screen.show_signin() and False)
+        if PREVIEW and "typedemo" in sys.argv:  # typing: slow, fast, delete, wrong, right
+            sc = self.screen
+            sc.unlock = lambda: None
+            entry = next(s["entry"] for s in sc.screens if s["entry"])
+            plan, at = [], 700
+            def typ(text, gap):
+                nonlocal at
+                for i in range(1, len(text) + 1):
+                    plan.append((at, lambda t=text[:i]: entry.set_text(t)))
+                    at += gap
+            typ("hunter", 160)
+            for i in range(5, 2, -1):
+                plan.append((at, lambda i=i: entry.set_text("hunter"[:i]))); at += 120
+            typ("hunqwertzuiopasdfghjklyxcvbnm123456789", 55)
+            plan.append((at, lambda: sc.try_password(entry.get_text()))); at += 3200
+            typ("meme", 110)
+            plan.append((at, lambda: sc.try_password(entry.get_text())))
+            for ms, fn in plan:
+                GLib.timeout_add(ms, lambda f=fn: f() and False)
         if PREVIEW and "fpdemo" in sys.argv:    # ready, not recognized, recognized
             sc = self.screen
             sc.unlock = lambda: None
