@@ -266,8 +266,8 @@ FX, FY, FW, FH = BX + 2.0, BY + 2.0, BW - 4.0, BH - 4.0   # the fill, well insid
 # sticking out over the battery's top edge, its tip about halfway down –
 # not a big slanted one across the whole battery
 BOLT = "M12.3 4.2L9.7 9.3h1.8l-.9 3.2 3-5h-1.75l1-3.3z"
-BOLT_SCALE = 1
-BOLT_T = ""
+BOLT_SCALE = 1.25                          # a bit bigger, around its middle
+BOLT_T = 'transform="translate(11.65 8.35) scale(1.25) translate(-11.65 -8.35)"'   # (bounding box 9.7–13.6 × 4.2–12.5)
 PLUG_PRONGS = "M9.9 5.0V7.7M12.2 5.0V7.7"
 PLUG_HEAD = "M8.35 7.7h5.4v2.2a2.7 2.7 0 0 1-5.4 0z"
 PLUG_CORD = "M11.05 12.6v5.6"              # just below the battery, like Windows'
