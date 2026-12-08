@@ -76,10 +76,33 @@ class TrayItem:
             except GLib.Error:
                 pass
         if name and theme.has_icon(name):
-            return name
+            # Drawn by GTK, an icon from the theme (e.g. Steam's, an SVG)
+            # comes out at 16 px and is stretched on a 200 % screen –
+            # blurry. Rendered here at the screen's pixels it stays sharp.
+            tex = icon_texture(theme, name, size)
+            return tex or name
         if pixmaps:
             return pixmap_texture(pixmaps, size * 2)
         return name or "application-x-executable"
+
+
+def icon_texture(theme, name, size):
+    """A theme icon as a texture with the pixels of the biggest screen scale."""
+    scale = 1
+    mons = Gdk.Display.get_default().get_monitors()
+    for i in range(mons.get_n_items()):
+        scale = max(scale, mons.get_item(i).get_scale())
+    px = max(1, round(size * scale))
+    try:
+        icon = theme.lookup_icon(name, None, size, max(1, round(scale)), Gtk.TextDirection.NONE, 0)
+        f = icon.get_file()
+        path = f and f.get_path()
+        if not path:
+            return None
+        pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(path, px, px, True)
+        return Gdk.Texture.new_for_pixbuf(pb)
+    except (GLib.Error, AttributeError, TypeError):
+        return None
 
 
 def pixmap_texture(pixmaps, want):

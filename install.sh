@@ -80,5 +80,13 @@ mkdir -p "$HOME/.config/systemd/user"
 ln -sfn "$REPO/systemd/swaync.service.d" "$HOME/.config/systemd/user/swaync.service.d"
 systemctl --user daemon-reload 2>/dev/null || true
 
+# Title bars (hyprbars plugin): built again by itself after every Hyprland
+# update (the plugin only loads into the Hyprland build it was made for)
+for u in hyprbars-rebuild.service hyprbars-rebuild.path; do
+    ln -sf "$REPO/systemd/$u" "$HOME/.config/systemd/user/$u"
+done
+systemctl --user daemon-reload 2>/dev/null || true
+systemctl --user enable --now hyprbars-rebuild.path 2>/dev/null || true
+
 echo "Linked configs and icons."
 echo "Title bars: run tools/build-hyprbars.sh once (needs podman)."

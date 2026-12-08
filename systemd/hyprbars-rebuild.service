@@ -1,0 +1,11 @@
+# Builds hyprbars for the installed Hyprland (tools/build-hyprbars.sh).
+# Started by hyprbars-rebuild.path after an update and by hyprland.lua at
+# login when the plugin for the running Hyprland is missing.
+[Unit]
+Description=Build the title bar plugin (hyprbars) for the installed Hyprland
+
+[Service]
+Type=oneshot
+ExecStart=%h/.config/hypr/../tools/build-hyprbars.sh --notify --wait
+TimeoutStartSec=45min
+Nice=10

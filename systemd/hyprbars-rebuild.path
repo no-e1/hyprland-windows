@@ -1,0 +1,11 @@
+# Rebuild the title bar plugin (hyprbars) whenever Hyprland is updated:
+# a plugin only loads into the exact Hyprland build it was made for.
+[Unit]
+Description=Watch Hyprland for updates (rebuild the title bar plugin)
+
+[Path]
+PathChanged=/usr/bin/Hyprland
+Unit=hyprbars-rebuild.service
+
+[Install]
+WantedBy=default.target

@@ -41,7 +41,8 @@ mostly drawn by **winshell**, a GTK4 + layer-shell daemon in `hypr/winshell`.
 
 ```sh
 ./install.sh               # links the configs into ~/.config, installs icons, fonts, Dolphin settings
-tools/build-hyprbars.sh    # title bar plugin for the installed Hyprland (needs podman)
+tools/build-hyprbars.sh    # title bar plugin for the installed Hyprland (needs podman);
+                           # afterwards rebuilt by itself after every Hyprland update
 tools/build-swaync.sh      # optional: swaync with Windows-like slide-out animations (needs podman)
 ```
 

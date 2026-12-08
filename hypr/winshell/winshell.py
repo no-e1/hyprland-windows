@@ -2828,7 +2828,13 @@ class QuickSettings:
                 continue                            # nearby, but no name: skip like Windows
             info = sh(["bluetoothctl", "info", mac], timeout=3)
             ic = re.search(r"Icon: (\S+)", info)
-            out.append({"mac": mac, "name": name, "connected": mac in connected, "paired": mac in paired,
+            bonded = mac in paired or bool(re.search(r"^\s*(Paired|Bonded): yes", info, re.M))
+            trusted = bool(re.search(r"^\s*Trusted: yes", info, re.M))
+            # "Used before" like on Windows: paired, or trusted – winshell
+            # trusts a device once it is paired. Its pairing can get lost on
+            # the PC's side (then bluez says "Paired: no"); Connect pairs again.
+            out.append({"mac": mac, "name": name, "connected": mac in connected,
+                        "paired": bonded or trusted, "bonded": bonded,
                         "audio": bool(ic and "audio" in ic.group(1))})
         return sorted(out, key=lambda d: (not d["connected"], not d["paired"], d["name"].lower()))
 
@@ -2883,13 +2889,27 @@ class QuickSettings:
         actions = Gtk.Box(halign=Gtk.Align.END)
         verb = "disconnect" if d["connected"] else "connect" if d.get("paired", True) else "pair"
 
+        def bonded():
+            return bool(re.search(r"^\s*Bonded: yes", sh(["bluetoothctl", "info", d["mac"]], timeout=3), re.M))
+
+        def pair():
+            # "Just Works" pairing (like headphones on Windows): bluetoothctl
+            # can't ask "Confirm passkey?" here – nobody would answer and the
+            # pairing would not be kept. Its exit code isn't reliable: check.
+            ok(["bluetoothctl", "--agent", "NoInputNoOutput", "pair", d["mac"]], timeout=30)
+            return bonded()
+
         def act():
-            if verb != "pair":
-                return ok(["bluetoothctl", verb, d["mac"]], timeout=20)
-            # new device: pair, trust (reconnects by itself later), connect
-            return (ok(["bluetoothctl", "pair", d["mac"]], timeout=30)
-                    and ok(["bluetoothctl", "trust", d["mac"]], timeout=5)
-                    and ok(["bluetoothctl", "connect", d["mac"]], timeout=20))
+            if verb == "disconnect":
+                return ok(["bluetoothctl", "disconnect", d["mac"]], timeout=20)
+            if verb == "connect" and d.get("bonded", True):
+                return ok(["bluetoothctl", "connect", d["mac"]], timeout=20)
+            # new device, or a known one whose pairing got lost: pair, trust
+            # (reconnects by itself later), connect
+            if not pair() and verb == "pair":
+                return False
+            ok(["bluetoothctl", "trust", d["mac"]], timeout=5)
+            return ok(["bluetoothctl", "connect", d["mac"]], timeout=20)
 
         def run_action(*_):
             btn.set_sensitive(False)
@@ -3802,7 +3822,7 @@ class StartMenu:
 
         self.load_apps()
         self.monitor = Gio.AppInfoMonitor.get()
-        self.monitor.connect("changed", lambda *_: self.load_apps())
+        self.monitor.connect("changed", lambda *_: self.load_apps_soon())
         # like Windows the menu is always ready: its window stays on screen,
         # empty (the panel sits below its edge) and click-through (park).
         # A freshly shown window took ~35-50 ms until Hyprland put it on
@@ -4170,35 +4190,68 @@ class StartMenu:
               # the Task Manager is Mission Center (APP_NAMES)
               "org.gnome.SystemMonitor.desktop"}
 
+    # The app list changes whenever a .desktop file does (installs, updates,
+    # Steam adding games) – often several in a row, and in between the list
+    # can be half written. So: wait until it is quiet, and never swap a full
+    # list for an empty one.
+    def load_apps_soon(self, delay=600):
+        if getattr(self, "load_timer", 0):
+            GLib.source_remove(self.load_timer)
+        def run():
+            self.load_timer = 0
+            self.load_apps()
+            return False
+        self.load_timer = GLib.timeout_add(delay, run)
+
     def load_apps(self):
-        apps = [a for a in Gio.AppInfo.get_all()
-                if a.should_show() and a.get_id() not in self.HIDDEN]
+        try:
+            apps = [a for a in Gio.AppInfo.get_all()
+                    if a.should_show() and a.get_id() not in self.HIDDEN]
+        except Exception as e:
+            print("winshell: app list:", e, file=sys.stderr)
+            apps = []
+        if not apps:                         # read while being rewritten: try again
+            self.load_tries = getattr(self, "load_tries", 0) + 1
+            if self.load_tries <= 10:
+                self.load_apps_soon(1000)
+            return
+        self.load_tries = 0
         name_of = app_name
         apps.sort(key=lambda a: name_of(a).lower())
         self.apps = apps
         clear(self.flow)
+        self.apps_added = []
         for a in apps:
-            tile = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-            tile.add_css_class("app")
-            img = Gtk.Image.new_from_gicon(app_gicon(a))
-            img.set_pixel_size(32)
-            tile.append(img)
-            name = label(name_of(a), "app-name", xalign=0.5)
-            name.set_max_width_chars(10)
-            name.set_width_chars(10)
-            tile.append(name)
-            child = Gtk.FlowBoxChild(child=tile)
-            child.app = a
-            child.name = name_of(a)
-            generic = a.get_generic_name() if hasattr(a, "get_generic_name") else None
-            child.fields = app_fields(name_of(a), [a.get_display_name(), a.get_name()], generic,
-                                      a.get_keywords() if hasattr(a, "get_keywords") else [],
-                                      a.get_executable(), a.get_description())
-            child.score = 0
-            click = Gtk.GestureClick()
-            click.connect("released", lambda *_x, app=a: self.launch(app))
-            child.add_controller(click)
-            self.flow.append(child)
+            try:
+                self.add_app_tile(a, name_of)
+            except Exception as e:           # one broken .desktop file costs only its own tile
+                print(f"winshell: app {a.get_id()}: {e}", file=sys.stderr)
+        self.refilter()                      # the new tiles: scored / filtered like the old ones
+
+    def add_app_tile(self, a, name_of):
+        tile = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        tile.add_css_class("app")
+        img = Gtk.Image.new_from_gicon(app_gicon(a))
+        img.set_pixel_size(32)
+        tile.append(img)
+        name = label(name_of(a), "app-name", xalign=0.5)
+        name.set_max_width_chars(10)
+        name.set_width_chars(10)
+        tile.append(name)
+        child = Gtk.FlowBoxChild(child=tile)
+        child.app = a
+        child.name = name_of(a)
+        generic = a.get_generic_name() if hasattr(a, "get_generic_name") else None
+        child.fields = app_fields(name_of(a), [a.get_display_name(), a.get_name()], generic,
+                                  a.get_keywords() if hasattr(a, "get_keywords") else [],
+                                  a.get_executable(), a.get_description())
+        child.score = 0
+        child.idx = len(self.apps_added)
+        self.apps_added.append(child)
+        click = Gtk.GestureClick()
+        click.connect("released", lambda *_x, app=a: self.launch(app))
+        child.add_controller(click)
+        self.flow.append(child)
 
     def match(self, child):
         return not self.query or child.score > 0
@@ -4206,13 +4259,22 @@ class StartMenu:
     def order(self, a, b):
         """Best match first; without a search: A–Z (the order apps were added)."""
         if not self.query:
-            return 0
+            return (a.idx > b.idx) - (a.idx < b.idx)
         if a.score != b.score:
             return -1 if a.score > b.score else 1
         ka, kb = (len(a.fields["name"]), a.fields["name"]), (len(b.fields["name"]), b.fields["name"])
         return (ka > kb) - (ka < kb)
 
     def filter(self):
+        self.refilter()
+        if self.query:
+            self.show_results()
+            self.pages.set_visible_child_name("search")
+        else:
+            self.pages.set_visible_child_name("apps")
+            self.scroll.get_vadjustment().set_value(0)
+
+    def refilter(self):
         self.query = self.search.get_text().strip()
         if self.query:
             uses = self.load_uses()
@@ -4220,12 +4282,11 @@ class StartMenu:
             while c:
                 c.score = app_score(self.query, c.fields, uses.get(c.app.get_id(), 0))
                 c = c.get_next_sibling()
-        if self.query:
-            self.show_results()
-            self.pages.set_visible_child_name("search")
-        else:
-            self.pages.set_visible_child_name("apps")
-            self.scroll.get_vadjustment().set_value(0)
+        # GTK applies match() / order() only when a tile is added or when told
+        # to: without this, tiles added during a search (the app list reloaded
+        # meanwhile) stayed hidden – an empty "All apps"
+        self.flow.invalidate_filter()
+        self.flow.invalidate_sort()
 
     def first_visible(self):
         i = 0
@@ -4285,7 +4346,9 @@ class StartMenu:
         self.files.refresh(lambda: self.query and self.show_results())
         if self.search.get_text():
             self.search.set_text("")
-            self.filter()
+        self.filter()                        # also when nothing was typed: all tiles shown
+        if not self.apps:
+            self.load_apps()
         self.visible = True
         self.mark_open(True)
         LS.set_keyboard_mode(self.win, LS.KeyboardMode.EXCLUSIVE)

@@ -254,6 +254,14 @@ hl.window_rule({
     name   = "float-everything",
     match  = { class = ".*" },
     float  = true,
+})
+-- New windows open in the middle of the screen – Wayland apps only. X11
+-- apps (XWayland: Steam, games) place their windows themselves: Steam's
+-- menus and friends list moved to the middle were drawn there but still
+-- took the mouse where Steam had put them.
+hl.window_rule({
+    name   = "center-new-windows",
+    match  = { class = ".*", xwayland = false },
     center = true,
 })
 
@@ -789,9 +797,31 @@ end)
 -- New windows that don't fit the work area (e.g. Brave restoring an old size)
 -- open maximized, like on Windows; windows sticking out at the top are moved
 -- down so their title bar can always be grabbed.
+-- X11 apps learn the free part of the screen (without the taskbar), so
+-- Steam's notifications come up above it (scripts/x11-workarea.sh). XWayland
+-- starts with the first X11 window and screens come and go: set it then.
+local workarea_at = -1
+local function x11_workarea()
+    local now = os.time()
+    if now - workarea_at < 2 then return end
+    workarea_at = now
+    hl.exec_cmd(scripts .. "/x11-workarea.sh")
+end
+hl.on("monitor.added", function() later(1500, x11_workarea) end)
+hl.on("monitor.removed", function() later(1500, x11_workarea) end)
+
 hl.on("window.open", function(ev)
     local w = event_window(ev) or hl.get_active_window()
     if not w or not w.floating then return end
+    if w.xwayland then
+        x11_workarea()
+        -- X11 apps place their windows themselves (Steam's menus, friends
+        -- list, notifications): moved by Hyprland they're drawn in one place
+        -- and take the mouse in another. Only far too big ones are fitted.
+        local _, _, ww, hh = work_area(w.monitor or hl.get_active_monitor())
+        local big = w.size.x > ww * 1.5 or w.size.y > hh * 1.5
+        if not big or (w.class or ""):lower() == "steam" then return end
+    end
     local x, y, ww, hh = work_area(w.monitor or hl.get_active_monitor())
     local bar = has_bar(w) and BAR_HEIGHT or 0
     if w.size.x > ww - 2 or w.size.y > hh - bar - 2 then
@@ -806,10 +836,32 @@ end)
 
 ---------------------------------------------------------------------
 -- Title bars like Windows 11 (hyprbars plugin, built with
--- tools/build-hyprbars.sh). Skipped when the plugin is missing.
+-- tools/build-hyprbars.sh). A plugin only loads into exactly the Hyprland
+-- build it was compiled for, so there is one file per Hyprland commit
+-- (hyprbars-<commit>.so) and only the one for the running Hyprland is
+-- loaded. After an update it is built by itself (systemd:
+-- hyprbars-rebuild.path); if it is still missing at login, the build is
+-- started here and the title bars come back when it is done.
 ---------------------------------------------------------------------
-local hyprbars = home .. "/.local/share/hypr-plugins/hyprbars.so"
+local plugin_dir = home .. "/.local/share/hypr-plugins"
+-- the commit of the running Hyprland ($PPID: popen's shell is its child;
+-- /proc/<pid>/exe still works after an update replaced the file)
+HL_COMMIT = HL_COMMIT or (function()
+    local h = io.popen([[c=$("/proc/$PPID/exe" --version 2>/dev/null | grep -o -m1 -E 'commit [0-9a-f]{40}')
+[ -n "$c" ] || c=$(grep -a -o -m1 -E '[0-9a-f]{40}' "/proc/$PPID/exe" 2>/dev/null)
+echo "${c#commit }"]])
+    local c = h and h:read("a"):match("%x+")
+    if h then h:close() end
+    return c
+end)()
+local hyprbars = HL_COMMIT and (plugin_dir .. "/hyprbars-" .. HL_COMMIT .. ".so")
+                 or (plugin_dir .. "/hyprbars.so")
 local f = io.open(hyprbars, "r")
+if not f and not HYPRBARS_BUILD_STARTED then
+    -- not built for this Hyprland yet: build it now (once per session)
+    HYPRBARS_BUILD_STARTED = true
+    os.execute("systemctl --user start --no-block hyprbars-rebuild.service >/dev/null 2>&1")
+end
 if f then
     f:close()
     local ok, err = pcall(hl.plugin.load, hyprbars)
@@ -860,36 +912,21 @@ if f then
         })
 
         -- fixed-size apps (FIXED_SIZE, e.g. Mullvad): no maximize button –
-        -- they can't be maximized. Needs the patched plugin (tools/build-hyprbars.sh),
-        -- which Hyprland only loads at login: while an older build is still
-        -- loaded (the file is newer than this Hyprland), the rule isn't known
-        -- and would show as a config error – then it waits for the next login.
+        -- they can't be maximized. Needs the patched plugin (tools/build-hyprbars.sh).
+        -- A plugin file rebuilt while an older build of it is still loaded
+        -- (Hyprland keeps the first one until the next login) may not know
+        -- the rule yet – it would show as a config error, so then it waits.
         local fixed = {}
         for c in pairs(FIXED_SIZE) do table.insert(fixed, re(c)) end
         local function mtime(path)
-            local h = io.popen("stat -c %Y '" .. path .. "' 2>/dev/null")
+            local h = io.popen("stat -L -c %Y '" .. path .. "' 2>/dev/null")
             local t = h and tonumber(h:read("a"))
             if h then h:close() end
             return t
         end
-        -- when this Hyprland started: its start (in 1/100 s since boot,
-        -- field 22 of /proc/self/stat) plus the boot time from /proc/stat
-        local function started_at()
-            local f = io.open("/proc/self/stat", "r")
-            local st = f and f:read("a")
-            if f then f:close() end
-            local rest = st and st:match("%) (.*)$")       -- after "(Hyprland)"
-            if not rest then return nil end
-            local fields = {}
-            for x in rest:gmatch("%S+") do fields[#fields + 1] = x end
-            local ticks = tonumber(fields[20])                -- field 22 overall
-            f = io.open("/proc/stat", "r")
-            local btime = f and tonumber(f:read("a"):match("\nbtime (%d+)"))
-            if f then f:close() end
-            return ticks and btime and btime + ticks / 100
-        end
-        local started, built = started_at(), mtime(hyprbars)
-        local plugin_current = not (started and built and built > started)
+        HYPRBARS_LOADED = HYPRBARS_LOADED or {}
+        HYPRBARS_LOADED[hyprbars] = HYPRBARS_LOADED[hyprbars] or mtime(hyprbars)
+        local plugin_current = HYPRBARS_LOADED[hyprbars] == mtime(hyprbars)
         if plugin_current then pcall(hl.window_rule, {
             name  = "fixed-size-no-maximize",
             match = { class = "(?i)^(" .. table.concat(fixed, "|") .. ")$" },
