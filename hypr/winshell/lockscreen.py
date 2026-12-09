@@ -619,6 +619,9 @@ class App(Gtk.Application):
             st.set_property("gtk-font-rendering", Gtk.FontRendering.MANUAL)
             st.set_property("gtk-xft-hinting", 0)
             st.set_property("gtk-xft-hintstyle", "hintnone")
+            # normal text size, whatever DPI an old settings.ini holds (see
+            # winshell.normal_text_size) – the password field was huge
+            st.set_property("gtk-xft-dpi", 96 * 1024)
         except (TypeError, AttributeError):
             pass
         css = Gtk.CssProvider()

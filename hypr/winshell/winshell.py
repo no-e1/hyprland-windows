@@ -109,6 +109,26 @@ def crisp_text():
         s.set_property("gtk-xft-antialias", 1)
     except (TypeError, AttributeError):       # older GTK
         pass
+    normal_text_size(s)
+
+
+# Text without a size of its own (drop-downs, entries, the password field)
+# follows the font DPI. On Wayland the screen's scale already makes it sharp
+# and big enough, so that DPI must stay 96. Old KDE settings had put 192 in
+# ~/.config/gtk-*/settings.ini (from KWin's "Scale=2"); when GTK fell back to
+# it – after "Keep changes" in the display settings, which restarts the
+# shell – such text came out twice as big. Set here, it always wins.
+NORMAL_DPI = 96 * 1024
+
+
+def normal_text_size(settings=None):
+    s = settings or Gtk.Settings.get_default()
+    if s is None:
+        return
+    try:
+        s.set_property("gtk-xft-dpi", NORMAL_DPI)
+    except (TypeError, AttributeError):
+        pass
 
 
 def die_with_parent():
@@ -511,6 +531,63 @@ def steam_game_gicon(cls):
     return Gio.ThemedIcon.new_from_names(["steam", "application-x-executable"])
 
 
+# The icon an X11 window brings along itself (_NET_WM_ICON): apps without a
+# menu entry – Java / JavaFX programs, Wine, games – showed only the
+# generic icon in the taskbar, Alt+Tab and the task view.
+_win_icons = {}                 # class (lower case) -> (texture or None, time)
+
+
+def x11_window_icon(cls, pid=None):
+    key = (cls or "").lower()
+    if not key:
+        return None
+    hit = _win_icons.get(key)
+    if hit and (hit[0] is not None or time.monotonic() - hit[1] < 3):
+        return hit[0]                           # misses are asked again after 3 s
+    tex = None
+    try:
+        def xprop(*a):
+            return subprocess.run(["xprop", *a], capture_output=True, text=True, timeout=2).stdout
+        for wid in re.findall(r"0x[0-9a-f]+", xprop("-root", "_NET_CLIENT_LIST")):
+            info = xprop("-id", wid, "WM_CLASS", "_NET_WM_PID")
+            m = re.search(r'WM_CLASS\(STRING\) = (.*)', info)
+            classes = [c.lower() for c in re.findall(r'"([^"]*)"', m.group(1))] if m else []
+            if key not in classes:
+                continue
+            if pid and not re.search(rf"_NET_WM_PID\(CARDINAL\) = {int(pid)}\b", info):
+                continue
+            raw = xprop("-id", wid, "-notype", "-f", "_NET_WM_ICON", "32c", "_NET_WM_ICON")
+            if "=" not in raw:
+                continue
+            tex = argb_icon_texture([int(n) for n in re.findall(r"\d+", raw.split("=", 1)[1])])
+            if tex:
+                break
+    except Exception as e:
+        print("winshell: window icon:", e, file=sys.stderr)
+    _win_icons[key] = (tex, time.monotonic())
+    return tex
+
+
+def argb_icon_texture(nums, want=64):
+    """_NET_WM_ICON (width, height, ARGB pixels …, repeated per size) ->
+    a texture of the size closest to `want` (at least as big if there is)."""
+    icons, i = [], 0
+    while i + 2 <= len(nums):
+        w, h = nums[i], nums[i + 1]
+        if w <= 0 or h <= 0 or i + 2 + w * h > len(nums):
+            break
+        icons.append((w, h, nums[i + 2:i + 2 + w * h]))
+        i += 2 + w * h
+    if not icons:
+        return None
+    big = [c for c in icons if c[0] >= want]
+    w, h, px = min(big, key=lambda c: c[0]) if big else max(icons, key=lambda c: c[0])
+    rgba = bytearray(w * h * 4)
+    for j, v in enumerate(px):
+        rgba[j * 4:j * 4 + 4] = ((v >> 16) & 255, (v >> 8) & 255, v & 255, (v >> 24) & 255)
+    return Gdk.MemoryTexture.new(w, h, Gdk.MemoryFormat.R8G8B8A8, GLib.Bytes.new(bytes(rgba)), w * 4)
+
+
 def app_gicon(app):
     own = APP_ICONS.get(app.get_id() or "")
     if own:
@@ -727,6 +804,7 @@ class AppIcons:
         if c in self.OVERRIDE:              # Alt+Tab, task view: the same icons as the taskbar
             return Gio.ThemedIcon.new(self.OVERRIDE[c])
         return (self.map.get(c) or self.map.get(c.split(".")[-1]) or steam_game_gicon(c)
+                or x11_window_icon(c)
                 or Gio.ThemedIcon.new_from_names([c, "application-x-executable"]))
 
 
@@ -7309,9 +7387,8 @@ class TaskPreview:
 
     def __init__(self, app, shell):
         self.shell = shell
-        # right above the taskbar (its exclusive zone already keeps it clear)
-        self.win = layer_window(app, "winshell-preview", LS.Layer.OVERLAY,
-                                anchors=(LS.Edge.BOTTOM, LS.Edge.LEFT), margins={LS.Edge.BOTTOM: 8})
+        self.app = app
+        self.win = None
         self.box = Gtk.Box()
         self.box.add_css_class("tb-preview")
         self.grid = Gtk.Grid(column_spacing=6, row_spacing=6)
@@ -7319,20 +7396,7 @@ class TaskPreview:
         # the left and right edge), they don't make the preview wider
         self.over = Gtk.Overlay(child=self.grid)
         self.box.append(self.over)
-        self.win.set_child(self.box)
-        # the pointer on the preview: it stays. GTK may report "left the
-        # taskbar button" only after "entered the preview" (two surfaces) –
-        # the timer that left running closed the preview mid-click.
-        self.inside = False
-        m = Gtk.EventControllerMotion()
-        m.connect("enter", lambda *_: self.set_inside(True))
-        m.connect("motion", lambda *_: self.set_inside(True))
-        m.connect("leave", lambda *_: (self.set_inside(False), self.hide_soon()))
-        self.win.add_controller(m)
-        press = Gtk.GestureClick(button=0)
-        press.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
-        press.connect("pressed", lambda *_: self.set_inside(True))
-        self.win.add_controller(press)
+        self.make_win()
         self.key = None
         self.show_id = self.hide_id = self.live_id = self.watch_id = 0
         self.mon = None
@@ -7348,6 +7412,36 @@ class TaskPreview:
             a.connect("clicked", lambda *_, d=step: self.page(d))
             self.over.add_overlay(a)
             self.arrows.append(a)
+
+    def make_win(self):
+        """A fresh window for the preview. The same window shown again with
+        other content (e.g. 1 card where there were 3) could still be drawn
+        at its old size by Hyprland – everything stretched wide. A new one
+        each time it opens has exactly the size of what it shows."""
+        old = self.win
+        # right above the taskbar (its exclusive zone already keeps it clear)
+        self.win = layer_window(self.app, "winshell-preview", LS.Layer.OVERLAY,
+                                anchors=(LS.Edge.BOTTOM, LS.Edge.LEFT), margins={LS.Edge.BOTTOM: 8})
+        if old is not None:
+            self.replacing = True               # its "pointer left" on the way out isn't real
+            old.set_child(None)
+            old.destroy()
+            self.replacing = False
+        self.win.set_child(self.box)
+        # the pointer on the preview: it stays. GTK may report "left the
+        # taskbar button" only after "entered the preview" (two surfaces) –
+        # the timer that left running closed the preview mid-click.
+        self.inside = False
+        m = Gtk.EventControllerMotion()
+        m.connect("enter", lambda *_: self.set_inside(True))
+        m.connect("motion", lambda *_: self.set_inside(True))
+        m.connect("leave", lambda *_: getattr(self, "replacing", False) or
+                  (self.set_inside(False), self.hide_soon()))
+        self.win.add_controller(m)
+        press = Gtk.GestureClick(button=0)
+        press.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        press.connect("pressed", lambda *_: self.set_inside(True))
+        self.win.add_controller(press)
 
     # ── the pointer on the taskbar ──
     def toggle(self, key, button, bar):
@@ -7438,7 +7532,20 @@ class TaskPreview:
         for c in sorted(wins, key=self.opened):
             self.card(c, sw, c["address"] == active)
         self.layout()
-        # above the button, on that taskbar's screen
+        if not self.win.get_visible():
+            self.make_win()
+        self.place(button, bar)
+        GLib.timeout_add(16, lambda: self.box.add_css_class("shown") and False)
+        if not self.live_id:
+            self.refresh()
+            self.live_id = GLib.timeout_add(1200, self.refresh)
+        if not self.watch_id:
+            self.watch_id = GLib.timeout_add(250, self.pointer_gone)
+        return False
+
+    def place(self, button, bar):
+        """Above the button, on that taskbar's screen."""
+        self.button, self.bar = button, bar
         mon = getattr(bar, "monitor", None) or gdk_monitor(getattr(self.shell, "primary", "") or "")
         if mon:
             LS.set_monitor(self.win, mon)
@@ -7450,13 +7557,16 @@ class TaskPreview:
         LS.set_margin(self.win, LS.Edge.LEFT, int(max(8, min(mon_w - width - 8, cx - width / 2))))
         self.win.set_default_size(1, 1)
         self.win.present()
-        GLib.timeout_add(16, lambda: self.box.add_css_class("shown") and False)
-        if not self.live_id:
-            self.refresh()
-            self.live_id = GLib.timeout_add(1200, self.refresh)
-        if not self.watch_id:
-            self.watch_id = GLib.timeout_add(250, self.pointer_gone)
-        return False
+
+    def refit(self):
+        """Fewer cards while it is open (one was closed): a fresh window of
+        the new size instead of shrinking this one (see make_win)."""
+        if not self.win.get_visible() or not getattr(self, "button", None):
+            return
+        inside = self.inside
+        self.make_win()
+        self.inside = inside
+        self.place(self.button, self.bar)
 
     def pointer_gone(self):
         """The pointer can leave without GTK hearing of it (it jumped – to the
@@ -7574,6 +7684,8 @@ class TaskPreview:
             self.layout()
         if not self.cards:
             self.hide()
+        else:
+            self.refit()
 
 
 class Taskbar:
@@ -7719,12 +7831,24 @@ class Taskbar:
             img = icon(self.ICON_OVERRIDE[key], 24)
         else:
             gicon = app.get_icon() if app else None
+            own = None
             if not gicon:
                 cls = key.split(":", 1)[-1]
-                gicon = (steam_game_gicon(cls) or
-                         Gio.ThemedIcon.new_from_names([cls, cls.lower(), "application-x-executable"]))
+                pid = next((c.get("pid") for c in self.groups.get(key, [])), None)
+                own = lambda: steam_game_gicon(cls) or x11_window_icon(cls, pid)
+                gicon = own() or Gio.ThemedIcon.new_from_names([cls, cls.lower(), "application-x-executable"])
             img = Gtk.Image.new_from_gicon(gicon)
             img.set_pixel_size(24)
+            if own and isinstance(gicon, Gio.ThemedIcon):
+                # the window may set its icon only after it appeared: look again
+                def retry(left=[3]):
+                    g = own()
+                    if g:
+                        img.set_from_gicon(g)
+                        return False
+                    left[0] -= 1
+                    return left[0] > 0
+                GLib.timeout_add(1500, retry)
         dash = Gtk.Box(halign=Gtk.Align.CENTER, valign=Gtk.Align.END)
         dash.add_css_class("dash")
         over = Gtk.Overlay(child=img)

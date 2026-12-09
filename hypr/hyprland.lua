@@ -600,6 +600,7 @@ local function set_geometry(addr, x, y, w, h)
     local sel = "address:" .. addr
     hl.dispatch(hl.dsp.window.resize({ x = w, y = h, window = sel }))
     hl.dispatch(hl.dsp.window.move({ x = x, y = y, window = sel }))
+    if HealChromium then HealChromium(addr, 450) end
 end
 
 -- Windows with a fixed size, like a Windows dialog – no maximize, no
@@ -687,6 +688,66 @@ function KeepMaximized(a)
         set_geometry(a, x, y + bar, ww, hh - bar)
     end
 end
+
+-- Chromium / Electron apps (Brave, Discord, VS Code …) draw their own frame
+-- with a shadow around it while they believe they aren't maximized. Now and
+-- then, after their size or state changed (opened from another app, a screen
+-- came or went, maximized / snapped / restored), that frame stays out of step:
+-- the page is drawn 10–50 px to the right while clicks land where they
+-- should. A new size makes them lay out again – so once things are quiet,
+-- every such window gets a one-pixel nudge and back (a maximized one is told
+-- "maximized" again and fitted to its screen). Ctrl + Win + Shift + R does
+-- it at once for the active window.
+CHROMIUM_APPS = { ["brave-browser"] = true, ["chromium"] = true, ["chromium-browser"] = true,
+                  ["google-chrome"] = true, ["microsoft-edge"] = true, ["discord"] = true,
+                  ["vesktop"] = true, ["webcord"] = true, ["obsidian"] = true, ["slack"] = true,
+                  ["code"] = true, ["code-oss"] = true, ["codium"] = true, ["vscodium"] = true,
+                  ["com.visualstudio.codeoss"] = true, ["spotify"] = true }
+local heal_pending, heal_quiet = {}, {}
+local function is_chromium(w)
+    return w and not w.xwayland and CHROMIUM_APPS[(w.class or ""):lower()] or false
+end
+function HealChromium(addr, delay, force)
+    if heal_pending[addr] or (heal_quiet[addr] and not force) then return end
+    heal_pending[addr] = true
+    later(math.max(1, delay or 500), function()
+        heal_pending[addr] = nil
+        local w = hl.get_window("address:" .. addr)
+        if not is_chromium(w) or not w.mapped or w.fullscreen ~= 0 then return end
+        if not w.workspace or w.workspace.name:sub(1, 8) == "special:" then return end
+        -- its own resizes below must not ask for another round
+        heal_quiet[addr] = true
+        later(900, function() heal_quiet[addr] = nil end)
+        local sel = "address:" .. addr
+        if saved_geometry[addr] or w.fullscreen_client == 1 then
+            client_maximized(addr, true, true)
+            later(120, function() KeepMaximized(addr) end)
+            return
+        end
+        local x, y, sx, sy = w.at.x, w.at.y, w.size.x, w.size.y
+        hl.dispatch(hl.dsp.window.resize({ x = sx + 1, y = sy, window = sel }))
+        -- the way back goes out a moment later (Hyprland would merge both)
+        later(60, function()
+            hl.dispatch(hl.dsp.window.resize({ x = sx, y = sy, window = sel }))
+            hl.dispatch(hl.dsp.window.move({ x = x, y = y, window = sel }))
+        end)
+    end)
+end
+local function heal_all(delay)
+    for _, w in ipairs(hl.get_windows() or {}) do
+        if is_chromium(w) then HealChromium(w.address, delay) end
+    end
+end
+hl.on("window.open", function(ev)
+    local w = event_window(ev)
+    if is_chromium(w) then
+        HealChromium(w.address, 900)            -- once it has its size
+        later(1600, function() HealChromium(w.address, 0) end)   -- and again (Brave resizes itself)
+    end
+end)
+hl.on("monitor.added", function() heal_all(2000) end)
+hl.on("monitor.removed", function() heal_all(2000) end)
+hl.on("monitor.layout_changed", function() heal_all(1500) end)
 
 -- Forget the "maximized" state without resizing (used before snapping)
 function WinForget()
@@ -1745,6 +1806,11 @@ hl.bind(win .. " + P", function() winshell_send("project") end)
 -- ("Looking for networks…" for ever) and a lost Bluetooth adapter. With Alt
 -- held too it works the same (Hyprland needs the exact keys).
 hl.bind("CTRL + " .. win .. " + SHIFT + B", hl.dsp.exec_cmd(scripts .. "/reset-display.sh"), { locked = true })
+-- a browser / Discord drawn shifted to the side: lay it out again (HealChromium)
+hl.bind("CTRL + " .. win .. " + SHIFT + R", function()
+    local w = hl.get_active_window()
+    if w then HealChromium(w.address, 0, true) end
+end)
 hl.bind("CTRL + " .. win .. " + SHIFT + ALT + B", hl.dsp.exec_cmd(scripts .. "/reset-display.sh"), { locked = true })
 
 -- Win + Print: save a screenshot of the whole screen
