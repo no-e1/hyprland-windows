@@ -708,6 +708,7 @@ local function is_chromium(w)
     return w and not w.xwayland and CHROMIUM_APPS[(w.class or ""):lower()] or false
 end
 function HealChromium(addr, delay, force)
+    if not addr then return end                 -- the window is gone already
     if heal_pending[addr] or (heal_quiet[addr] and not force) then return end
     heal_pending[addr] = true
     later(math.max(1, delay or 500), function()
@@ -741,8 +742,11 @@ end
 hl.on("window.open", function(ev)
     local w = event_window(ev)
     if is_chromium(w) then
-        HealChromium(w.address, 900)            -- once it has its size
-        later(1600, function() HealChromium(w.address, 0) end)   -- and again (Brave resizes itself)
+        -- the address now: the window object reads live values, and a
+        -- window closed meanwhile (a short popup) has none any more
+        local a = w.address
+        HealChromium(a, 900)                    -- once it has its size
+        later(1600, function() HealChromium(a, 0) end)   -- and again (Brave resizes itself)
     end
 end)
 hl.on("monitor.added", function() heal_all(2000) end)
@@ -1806,11 +1810,44 @@ hl.bind(win .. " + P", function() winshell_send("project") end)
 -- ("Looking for networks…" for ever) and a lost Bluetooth adapter. With Alt
 -- held too it works the same (Hyprland needs the exact keys).
 hl.bind("CTRL + " .. win .. " + SHIFT + B", hl.dsp.exec_cmd(scripts .. "/reset-display.sh"), { locked = true })
--- a browser / Discord drawn shifted to the side: lay it out again (HealChromium)
-hl.bind("CTRL + " .. win .. " + SHIFT + R", function()
+-- Repair the active window: a browser / Discord drawn shifted to the side,
+-- or one that takes no more typing (Brave, now and then – until its size
+-- changed). Gives the keyboard to another window and back (the app hears
+-- "active" again), then lays it out again (HealChromium). Each use writes
+-- the state into $XDG_RUNTIME_DIR/window-repair.log, to find the cause.
+function RepairWindow()
     local w = hl.get_active_window()
-    if w then HealChromium(w.address, 0, true) end
-end)
+    if not w then return end
+    local a = w.address
+    local log = (os.getenv("XDG_RUNTIME_DIR") or "/tmp") .. "/window-repair.log"
+    local f = io.open(log, "a")
+    if f then
+        f:write(string.format("%s %s %s floating=%s client_max=%s fullscreen=%s ws=%s\n",
+            os.date("%F %T"), a, tostring(w.class), tostring(w.floating), tostring(w.fullscreen_client),
+            tostring(w.fullscreen), tostring(w.workspace and w.workspace.name)))
+        f:close()
+    end
+    hl.exec_cmd("sh -c '{ hyprctl activewindow; hyprctl layers; echo; } >> \"" .. log .. "\"'")
+    local other
+    for _, c in ipairs(hl.get_windows() or {}) do
+        if c.address ~= a and c.mapped and c.workspace and w.workspace and c.workspace.id == w.workspace.id
+           and (not other or (c.focus_history_id or 99) < (other.focus_history_id or 99)) then
+            other = c
+        end
+    end
+    -- first the log above records the state as it is, then the repair
+    if other then
+        later(200, function()
+            hl.dispatch(hl.dsp.focus({ window = "address:" .. other.address }))
+            later(60, function()
+                hl.dispatch(hl.dsp.focus({ window = "address:" .. a }))
+                hl.dispatch(hl.dsp.window.alter_zorder({ mode = "top", window = "address:" .. a }))
+            end)
+        end)
+    end
+    HealChromium(a, 350, true)
+end
+hl.bind("CTRL + " .. win .. " + SHIFT + R", function() RepairWindow() end)
 hl.bind("CTRL + " .. win .. " + SHIFT + ALT + B", hl.dsp.exec_cmd(scripts .. "/reset-display.sh"), { locked = true })
 
 -- Win + Print: save a screenshot of the whole screen
