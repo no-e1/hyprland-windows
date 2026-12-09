@@ -1,5 +1,5 @@
 diff --git a/src/notificationGroup/notificationGroup.vala b/src/notificationGroup/notificationGroup.vala
-index b0f7efa..82e9c18 100644
+index b0f7efa..1eb5376 100644
 --- a/src/notificationGroup/notificationGroup.vala
 +++ b/src/notificationGroup/notificationGroup.vala
 @@ -53,6 +53,11 @@ namespace SwayNotificationCenter {
@@ -14,7 +14,7 @@ index b0f7efa..82e9c18 100644
  
              dismissible = new DismissibleWidget ();
              dismissible.dismissed.connect (() => {
-@@ -244,12 +249,58 @@ namespace SwayNotificationCenter {
+@@ -244,12 +249,70 @@ namespace SwayNotificationCenter {
              return true;
          }
  
@@ -28,6 +28,13 @@ index b0f7efa..82e9c18 100644
 +            return (animation_target.progress / 0.4).clamp (0.0, 1.0);
 +        }
 +
++        // Without its layout manager the row no longer says that its height
++        // depends on its width: the list then measured it for no width at all
++        // (the text on one long line) and cut off notifications with 3+ lines.
++        protected override Gtk.SizeRequestMode get_request_mode () {
++            return Gtk.SizeRequestMode.HEIGHT_FOR_WIDTH;
++        }
++
 +        protected override void measure (Gtk.Orientation orientation, int for_size,
 +                                         out int minimum, out int natural,
 +                                         out int minimum_baseline, out int natural_baseline) {
@@ -39,6 +46,11 @@ index b0f7efa..82e9c18 100644
 +            }
 +            child.measure (orientation, for_size, out minimum, out natural,
 +                           out minimum_baseline, out natural_baseline);
++            // The list gives each row only its minimum height: always the
++            // full (natural) one, like a collapsed group already gets.
++            if (orientation == Gtk.Orientation.VERTICAL) {
++                minimum = natural;
++            }
 +            double h = height_left ();
 +            if (orientation == Gtk.Orientation.VERTICAL && h < 1.0) {
 +                minimum = (int) Math.ceil (minimum * h);

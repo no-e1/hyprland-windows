@@ -23,6 +23,8 @@ ln -sf "$REPO/applications/winterm.desktop" "$HOME/.local/share/applications/win
 ln -sf "$REPO/applications/spotify.desktop" "$HOME/.local/share/applications/spotify.desktop"   # sharp on Wayland
 ln -sf "$REPO/hypr/scripts/steam.sh" "$HOME/.local/bin/steam"                                  # Steam sharp at 200 %
 ln -sf "$REPO/applications/steam.desktop" "$HOME/.local/share/applications/steam.desktop"
+ln -sf "$REPO/hypr/scripts/gparted.sh" "$HOME/.local/bin/gparted"                             # GParted sharp, on Wayland
+ln -sf "$REPO/applications/gparted.desktop" "$HOME/.local/share/applications/gparted.desktop"
 
 icons="$HOME/.local/share/icons/hicolor/scalable/status"
 mkdir -p "$icons"

@@ -472,6 +472,45 @@ def app_name(app):
     return APP_NAMES.get(app.get_id() or "") or app.get_display_name()
 
 
+# Steam games run with the window class "steam_app_<id>"; their menu entry
+# (made by Steam) starts "steam steam://rungameid/<id>" and has the icon
+# "steam_icon_<id>" – the class alone didn't lead to either.
+STEAM_RUN = re.compile(r"steam://rungameid/(\d+)")
+STEAM_CLASS = re.compile(r"steam_app_(\d+)", re.I)
+STEAM_DIRS = ("~/.local/share/Steam", "~/.steam/steam")
+
+
+def steam_game_class(app):
+    """"steam_app_<id>" for a Steam game's menu entry, else ""."""
+    try:
+        m = STEAM_RUN.search(app.get_commandline() or "")
+    except Exception:
+        return ""
+    return f"steam_app_{m.group(1)}" if m else ""
+
+
+def steam_game_gicon(cls):
+    """The icon of a Steam game by its window class (also without a menu
+    entry): Steam's installed icon, else the one in its library cache."""
+    m = STEAM_CLASS.fullmatch(cls or "")
+    if not m:
+        return None
+    gid = m.group(1)
+    display = Gdk.Display.get_default()
+    if display and Gtk.IconTheme.get_for_display(display).has_icon(f"steam_icon_{gid}"):
+        return Gio.ThemedIcon.new(f"steam_icon_{gid}")
+    for base in STEAM_DIRS:
+        d = os.path.join(os.path.expanduser(base), "appcache", "librarycache", gid)
+        try:
+            names = os.listdir(d)
+        except OSError:
+            continue
+        for n in sorted(names):            # <sha1>.jpg is the game's icon
+            if re.fullmatch(r"[0-9a-f]{40}\.(jpg|png|ico)", n):
+                return Gio.FileIcon.new(Gio.File.new_for_path(os.path.join(d, n)))
+    return Gio.ThemedIcon.new_from_names(["steam", "application-x-executable"])
+
+
 def app_gicon(app):
     own = APP_ICONS.get(app.get_id() or "")
     if own:
@@ -670,6 +709,9 @@ class AppIcons:
             wm = app.get_startup_wm_class() if hasattr(app, "get_startup_wm_class") else None
             if wm:
                 self.map[wm.lower()] = gicon
+            game = steam_game_class(app)
+            if game:
+                self.map.setdefault(game, gicon)
 
     OVERRIDE = {"io.github.noe1.winterm": "win11-terminal",
                 "io.github.noe1.winshell": "win11-settings-app",
@@ -684,7 +726,7 @@ class AppIcons:
         c = (cls or "").lower()
         if c in self.OVERRIDE:              # Alt+Tab, task view: the same icons as the taskbar
             return Gio.ThemedIcon.new(self.OVERRIDE[c])
-        return (self.map.get(c) or self.map.get(c.split(".")[-1])
+        return (self.map.get(c) or self.map.get(c.split(".")[-1]) or steam_game_gicon(c)
                 or Gio.ThemedIcon.new_from_names([c, "application-x-executable"]))
 
 
@@ -6343,6 +6385,7 @@ class AppIndex:
             lambda a: (a.get_id() or "").removesuffix(".desktop"),
             lambda a: (a.get_id() or "").removesuffix(".desktop").split(".")[-1],
             lambda a: os.path.basename(a.get_executable() or ""),
+            steam_game_class,                    # Steam games: steam_app_<id>
         ]
         for get in passes:                       # earlier passes win
             for a in apps:
@@ -7678,7 +7721,8 @@ class Taskbar:
             gicon = app.get_icon() if app else None
             if not gicon:
                 cls = key.split(":", 1)[-1]
-                gicon = Gio.ThemedIcon.new_from_names([cls, cls.lower(), "application-x-executable"])
+                gicon = (steam_game_gicon(cls) or
+                         Gio.ThemedIcon.new_from_names([cls, cls.lower(), "application-x-executable"]))
             img = Gtk.Image.new_from_gicon(gicon)
             img.set_pixel_size(24)
         dash = Gtk.Box(halign=Gtk.Align.CENTER, valign=Gtk.Align.END)
