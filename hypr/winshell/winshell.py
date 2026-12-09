@@ -1547,6 +1547,9 @@ class MediaCard:
         self.current = None
         self.art_url = None
         self.timer = 0
+        self.gone_since = None              # nothing to show since (a song change has a gap)
+        self.skipped = None                 # ("Next" | "Previous", when) – which way to slide
+        self.slide_token = None             # the song change waiting for its cover
         self.build()
         try:
             self.bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
@@ -1572,34 +1575,46 @@ class MediaCard:
         head.append(self.app_lbl)
         card.append(head)
 
-        body = Gtk.Box(spacing=12)
-        body.add_css_class("media-body")
-        text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, hexpand=True,
-                       valign=Gtk.Align.CENTER)
-        self.title_lbl = label("", "media-title", xalign=0)
-        self.artist_lbl = label("", "media-artist", xalign=0)
-        text.append(self.title_lbl)
-        text.append(self.artist_lbl)
-        body.append(text)
-        self.art = Gtk.Picture(content_fit=Gtk.ContentFit.COVER, can_shrink=True)
-        self.art.add_css_class("media-art")
-        self.art.set_size_request(58, 58)
-        self.art.set_overflow(Gtk.Overflow.HIDDEN)
-        self.art.set_valign(Gtk.Align.CENTER)
-        body.append(self.art)
+        # title, artist and cover: two pages, so a new song slides in over
+        # the old one (to the left for "next", to the right for "previous")
+        # instead of the text just changing
+        self.pages = Gtk.Stack(hhomogeneous=True, vhomogeneous=True, interpolate_size=False,
+                               transition_duration=260)
+        self.pages.set_overflow(Gtk.Overflow.HIDDEN)
+        self.page_widgets = []
+        for i in range(2):
+            body = Gtk.Box(spacing=12)
+            body.add_css_class("media-body")
+            text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, hexpand=True,
+                           valign=Gtk.Align.CENTER)
+            t = label("", "media-title", xalign=0)
+            a = label("", "media-artist", xalign=0)
+            text.append(t)
+            text.append(a)
+            body.append(text)
+            art = Gtk.Picture(content_fit=Gtk.ContentFit.COVER, can_shrink=True)
+            art.add_css_class("media-art")
+            art.set_size_request(58, 58)
+            art.set_overflow(Gtk.Overflow.HIDDEN)
+            art.set_valign(Gtk.Align.CENTER)
+            body.append(art)
+            self.pages.add_named(body, str(i))
+            self.page_widgets.append({"title": t, "artist": a, "art": art, "url": None, "song": None})
+        self.page = 0
+        self.title_lbl, self.artist_lbl, self.art = t, a, art     # the shown page (set in show_song)
         click = Gtk.GestureClick()          # text / cover: bring the app to the front
         click.connect("released", lambda *_: self.call(self.MPRIS, "Raise"))
-        body.add_controller(click)
-        card.append(body)
+        self.pages.add_controller(click)
+        card.append(self.pages)
 
         ctl = Gtk.Box(spacing=19, halign=Gtk.Align.CENTER)
         ctl.add_css_class("media-controls")
         self.prev_btn = button(icon("win11-media-prev", 24), "flat-btn", "media-btn",
-                               on_click=lambda: self.call(None, "Previous"), tooltip="Previous")
+                               on_click=lambda: self.skip("Previous"), tooltip="Previous")
         self.play_btn = button(icon("win11-media-play", 24), "flat-btn", "media-btn",
                                on_click=lambda: self.call(None, "PlayPause"), tooltip="Play")
         self.next_btn = button(icon("win11-media-next", 24), "flat-btn", "media-btn",
-                               on_click=lambda: self.call(None, "Next"), tooltip="Next")
+                               on_click=lambda: self.skip("Next"), tooltip="Next")
         for b in (self.prev_btn, self.play_btn, self.next_btn):
             ctl.append(b)
         card.append(ctl)
@@ -1671,34 +1686,97 @@ class MediaCard:
             return None
         return max(pool, key=lambda n: (self.played_at.get(n, 0), n == self.current))
 
+    GRACE = 3.0     # s: while a player changes songs it reports nothing for a moment
+
     def show(self, players):
         if players is None:
             return
         before = {n: p["status"] for n, p in self.players.items()}
         self.players = players
-        name = self.current = self.pick(before)
+        name = self.pick(before)
         was = self.card.get_visible()
         if not name:
+            # between two songs (or a player restarting) there is briefly no
+            # title / no "Playing": keep the card as it is for a moment
+            # instead of letting it vanish and the panel jump
+            if was and self.current in self.players:
+                now = time.monotonic()
+                if self.gone_since is None:
+                    self.gone_since = now
+                if now - self.gone_since < self.GRACE:
+                    GLib.timeout_add(int(self.GRACE * 1000) + 100, self.poke)   # look again
+                    return
+            self.gone_since = None
+            self.current = None
             self.card.set_visible(False)
             if was:
                 self.on_resize()
             return
+        self.gone_since = None
+        self.current = name
         p = self.players[name]
         self.app_lbl.set_text(p["identity"])
         self.app_img.set_from_gicon(self.app_icon(p))
-        self.title_lbl.set_text(p["title"])
-        self.artist_lbl.set_text(p["artist"])
-        self.artist_lbl.set_visible(bool(p["artist"]))
+        self.show_song(p, animate=was)
         playing = p["status"] == "Playing"
         self.play_btn.get_child().set_from_icon_name("win11-media-pause" if playing else "win11-media-play")
         self.play_btn.set_tooltip_text("Pause" if playing else "Play")
         self.prev_btn.set_sensitive(p["can_prev"])
         self.next_btn.set_sensitive(p["can_next"])
         self.play_btn.set_sensitive(p["can_play"])
-        self.load_art(p["art"])
         self.card.set_visible(True)
         if not was:
             self.on_resize()
+
+    def skip(self, method):
+        self.skipped = (method, time.monotonic())
+        self.call(None, method)
+
+    def show_song(self, p, animate):
+        """Title, artist and cover. Another song: onto the hidden page, which
+        then slides in (left for next, right for previous / unknown)."""
+        song = (p["title"], p["artist"])
+        cur = self.page_widgets[self.page]
+        if cur["song"] == song:
+            if p["art"] != cur["url"]:          # the cover came a moment later
+                self.load_art(p["art"], self.page)
+            return
+        target = self.page if cur["song"] is None or not animate else 1 - self.page
+        w = self.page_widgets[target]
+        w["song"] = song
+        w["title"].set_text(p["title"])
+        w["artist"].set_text(p["artist"])
+        w["artist"].set_visible(bool(p["artist"]))
+        if target != self.page:
+            # the page still has the cover of an older song: away with it,
+            # the new one is loading
+            w["url"] = None
+            w["art"].set_paintable(None)
+        back = (self.skipped and self.skipped[0] == "Previous"
+                and time.monotonic() - self.skipped[1] < 5)
+        self.skipped = None
+        self.page = target
+        self.title_lbl, self.artist_lbl, self.art = w["title"], w["artist"], w["art"]
+        if str(target) == self.pages.get_visible_child_name() or not animate:
+            self.pages.set_transition_type(Gtk.StackTransitionType.NONE)
+            self.pages.set_visible_child_name(str(target))
+            self.load_art(p["art"], target)
+            return
+        # slide in once the new cover is there (at most half a second), so
+        # the new song arrives complete instead of its cover popping in
+        token = object()
+        self.slide_token = token
+
+        def slide(*_):
+            if self.slide_token is not token:
+                return False
+            self.slide_token = None
+            self.pages.set_transition_type(Gtk.StackTransitionType.SLIDE_RIGHT if back
+                                           else Gtk.StackTransitionType.SLIDE_LEFT)
+            self.pages.set_visible_child_name(str(target))
+            return False
+        self.load_art(p["art"], target, ready=slide)
+        GLib.timeout_add(500, slide)
 
     @staticmethod
     def app_icon(p):
@@ -1713,12 +1791,18 @@ class MediaCard:
                 return info.get_icon()
         return Gio.ThemedIcon.new("audio-x-generic")
 
-    def load_art(self, url):
-        if url == self.art_url:
+    def load_art(self, url, page, ready=None):
+        """The cover onto that page; ready() once it's there (or there is none)."""
+        w = self.page_widgets[page]
+        if url == w["url"]:
+            if ready:
+                ready()
             return
-        self.art_url = url
+        w["url"] = url
         if not url:
-            self.art.set_visible(False)
+            w["art"].set_visible(False)
+            if ready:
+                ready()
             return
 
         def fetch():
@@ -1748,13 +1832,15 @@ class MediaCard:
             return path
 
         def done(path):
-            if url != self.art_url:
-                return                      # the song changed meanwhile
+            if url != w["url"]:
+                return                      # that page shows another song meanwhile
             try:
-                self.art.set_paintable(Gdk.Texture.new_from_filename(path))
-                self.art.set_visible(True)
+                w["art"].set_paintable(Gdk.Texture.new_from_filename(path))
+                w["art"].set_visible(True)
             except (GLib.Error, TypeError):
-                self.art.set_visible(False)
+                w["art"].set_visible(False)
+            if ready:
+                ready()
         bg(fetch, done)
 
     def call(self, iface, method):
@@ -7585,11 +7671,64 @@ class TaskPreview:
         self.mon = mon
         mon_w = mon.get_geometry().width if mon else 1920
         width = self.box.measure(Gtk.Orientation.HORIZONTAL, -1)[1]
-        ok_, r = button.compute_bounds(bar.win)
-        cx = (r.get_x() + r.get_width() / 2) if ok_ else mon_w / 2
-        LS.set_margin(self.win, LS.Edge.LEFT, int(max(8, min(mon_w - width - 8, cx - width / 2))))
+        left = self.left_for(button, bar)
+        self.margin = left if left is not None else int(max(8, mon_w / 2 - width / 2))
+        self.glide_id = 0
+        LS.set_margin(self.win, LS.Edge.LEFT, self.margin)
         self.win.set_default_size(1, 1)
         self.win.present()
+
+    def left_for(self, button, bar):
+        """Left margin that centres the preview over the button – over the
+        button's final place (the SlideBox target) while it still glides."""
+        mon = self.mon
+        mon_w = mon.get_geometry().width if mon else 1920
+        width = self.box.measure(Gtk.Orientation.HORIZONTAL, -1)[1]
+        box = button.get_parent()
+        tgt = getattr(box, "target", {}).get(button) if box is not None else None
+        if tgt is not None:
+            ok_, r = box.compute_bounds(bar.win)
+            if not ok_:
+                return None
+            cx = r.get_x() + tgt[0] + button.get_width() / 2
+        else:
+            ok_, r = button.compute_bounds(bar.win)
+            if not ok_:
+                return None
+            cx = r.get_x() + r.get_width() / 2
+        return int(max(8, min(mon_w - width - 8, cx - width / 2)))
+
+    def follow(self):
+        """Its app moved on the taskbar (an icon was dragged to another place,
+        an app came or went): glide over to it, like Windows, instead of
+        staying behind. Not while an icon is being dragged."""
+        if not self.win.get_visible() or not getattr(self, "button", None):
+            return False
+        tb = getattr(self.shell, "taskbar", None)
+        if tb is not None and getattr(tb, "idrag", None) and tb.idrag.get("active"):
+            return False
+        b = self.button
+        if b.get_parent() is None and tb is not None and self.key in getattr(tb, "buttons", {}):
+            b = self.button = tb.buttons[self.key]      # the button was made anew
+        target = self.left_for(b, self.bar)
+        if target is None or abs(target - getattr(self, "margin", target)) < 2:
+            return False
+        if getattr(self, "glide_id", 0):
+            GLib.source_remove(self.glide_id)
+        start, t0 = self.margin, GLib.get_monotonic_time()
+        DUR = 220_000                                   # µs, ease-out
+
+        def step():
+            k = min(1.0, (GLib.get_monotonic_time() - t0) / DUR)
+            e = 1 - (1 - k) ** 3
+            self.margin = int(round(start + (target - start) * e))
+            LS.set_margin(self.win, LS.Edge.LEFT, self.margin)
+            if k >= 1.0:
+                self.glide_id = 0
+                return False
+            return True
+        self.glide_id = GLib.timeout_add(16, step)
+        return False
 
     def refit(self):
         """Fewer cards while it is open (one was closed): a fresh window of
@@ -7612,6 +7751,7 @@ class TaskPreview:
             x, y = (float(v) for v in hypr("cursorpos").split(","))
         except (OSError, ValueError):
             return True
+        self.follow()                       # its app moved meanwhile?
         g = self.mon.get_geometry()
         top = g.y + g.height - 48 - 8 - self.win.get_height() - 4
         if not (g.x <= x < g.x + g.width and top <= y < g.y + g.height):
@@ -7988,6 +8128,10 @@ class Taskbar:
             else:
                 self.app_box.set_items([self.buttons[k] for k in self.shown])
             self.refresh()
+            # an open window preview follows its icon to the new place
+            pv = getattr(self.shell, "preview", None)
+            if pv:
+                GLib.timeout_add(100, lambda: pv.follow() and False)
         else:
             self.tray_drag_end(st, ok_)
 

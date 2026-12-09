@@ -1939,6 +1939,31 @@ hl.bind(win .. " + P", function() winshell_send("project") end)
 -- ("Looking for networks…" for ever) and a lost Bluetooth adapter. With Alt
 -- held too it works the same (Hyprland needs the exact keys).
 hl.bind("CTRL + " .. win .. " + SHIFT + B", hl.dsp.exec_cmd(scripts .. "/reset-display.sh"), { locked = true })
+-- The lid. Closed while another screen is plugged in, the laptop doesn't
+-- sleep (logind: "docked") – but its panel sometimes didn't come back on
+-- when it was opened again: black, although Hyprland kept drawing on it.
+-- So: closed – the laptop screen is switched off cleanly (DPMS); opened –
+-- switched off and on again a moment later, which wakes the panel up.
+local function laptop_screens()
+    local out = {}
+    for _, m in ipairs(hl.get_monitors() or {}) do
+        if (m.name or ""):match("^eDP") then table.insert(out, m.name) end
+    end
+    return out
+end
+local function lid_dpms(action)
+    for _, name in ipairs(laptop_screens()) do
+        hl.dispatch(hl.dsp.dpms({ action = action, monitor = name }))
+    end
+end
+hl.bind("switch:on:Lid Switch", function() lid_dpms("disable") end, { locked = true })
+hl.bind("switch:off:Lid Switch", function()
+    later(300, function()
+        lid_dpms("disable")
+        later(400, function() lid_dpms("enable") end)
+    end)
+end, { locked = true })
+
 -- Repair the active window: a browser / Discord drawn shifted to the side,
 -- or one that takes no more typing (Brave, now and then – until its size
 -- changed). Gives the keyboard to another window and back (the app hears
