@@ -95,6 +95,24 @@ def spawn(cmd):
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+def launch_app(app, ctx):
+    """Start an app like Gio does, but with its output going nowhere: started
+    plainly, apps (Brave, Discord …) wrote into winshell's own log – it grew
+    by megabytes, and winshell's real errors drowned in it."""
+    null = -1
+    try:
+        null = os.open(os.devnull, os.O_RDWR)
+        if hasattr(app, "launch_uris_as_manager_with_fds"):
+            return app.launch_uris_as_manager_with_fds([], ctx, GLib.SpawnFlags.SEARCH_PATH,
+                                                       None, None, None, None, -1, null, null)
+    except Exception as e:
+        print("winshell: quiet launch failed, plain launch:", e, file=sys.stderr)
+    finally:
+        if null >= 0:
+            os.close(null)
+    return app.launch([], ctx)
+
+
 def crisp_text():
     """Draw text unhinted: with GTK's default, the tops of round letters
     and digits (2, 3, 8, a, o …) get snapped to the pixel grid and look cut
@@ -156,6 +174,9 @@ def hypr_socket(name):
 
 def hypr(req):
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+        # never wait forever: a Hyprland that is busy (config reload …) would
+        # otherwise freeze the whole shell – taskbar, start menu and all
+        s.settimeout(4)
         s.connect(hypr_socket(".socket.sock"))
         s.sendall(req.encode())
         data = b""
@@ -179,14 +200,14 @@ def dispatch(lua):
     try:
         hypr("dispatch " + lua)
     except OSError:
-        subprocess.run(["hyprctl", "dispatch", lua], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        ok(["hyprctl", "dispatch", lua], timeout=5)
 
 
 def hypr_eval(lua):
     try:
         hypr("eval " + lua)
     except OSError:
-        subprocess.run(["hyprctl", "eval", lua], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        ok(["hyprctl", "eval", lua], timeout=5)
 
 
 # Window events that change what the pinned taskbar buttons show. Waybar
@@ -1198,9 +1219,10 @@ class Switcher:
 
         def check():
             active = (hypr_json("activewindow") or {}).get("address")
-            print(f"winshell: switch to {cls} {addr} -> active {active}", file=sys.stderr, flush=True)
             if active != addr and tries > 1:
                 self.focus(addr, cls, tries - 1)
+            elif active != addr:            # only a switch that failed in the end is worth a line
+                print(f"winshell: switch to {cls} {addr} failed, active {active}", file=sys.stderr, flush=True)
             return False
         GLib.timeout_add(120, check)
 
@@ -1330,16 +1352,27 @@ class Switcher:
         bg(grab, done)
 
     def watch_events(self):
-        """Keep previews warm: capture each window when it becomes active."""
+        """Hyprland's events (taskbar, desktops, previews). If the connection
+        ever drops, connect again – a dead event thread left the taskbar
+        blind to new and closed windows until winshell restarted."""
+        while True:
+            self.watch_events_once()
+            time.sleep(2)
+
+    def watch_events_once(self):
         try:
             s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             s.connect(hypr_socket(".socket2.sock"))
+            GLib.idle_add(refresh_taskbar)          # catch up on what happened meanwhile
             for line in s.makefile("r", errors="replace"):
                 ev, _, data = line.strip().partition(">>")
                 if ev in TASKBAR_EVENTS:
                     GLib.idle_add(refresh_taskbar)
-                if ev == "configreloaded":
-                    self.paused_until = time.monotonic() + 3   # grim can crash during a reload
+                if ev in ("configreloaded", "monitoradded", "monitoraddedv2",
+                          "monitorremoved", "monitorremovedv2"):
+                    # grim crashes when screens change or the config reloads
+                    # under a running capture (twice when a screen was plugged in)
+                    GLib.idle_add(lambda: self.pause_thumbs(3) and False)
                 elif ev == "workspacev2" and data and SHELL and getattr(SHELL, "deskslide", None):
                     # a desktop spans all screens: the others follow (hyprland.lua)
                     GLib.idle_add(lambda: hypr_eval("DesktopSync()") and False)
@@ -1673,7 +1706,7 @@ class MediaCard:
             if not n:
                 continue
             try:
-                info = Gio.DesktopAppInfo.new(n + ".desktop")
+                info = DesktopAppInfo.new(n + ".desktop")
             except TypeError:
                 info = None
             if info and info.get_icon():
@@ -4447,7 +4480,7 @@ class StartMenu:
             ctx = Gdk.Display.get_default().get_app_launch_context()
             for var in OWN_ENV:
                 ctx.unsetenv(var)
-            app.launch([], ctx)
+            launch_app(app, ctx)
         except Exception as e:
             print("winshell: launch failed:", e, file=sys.stderr)
 
@@ -7997,7 +8030,7 @@ class Taskbar:
             ctx = Gdk.Display.get_default().get_app_launch_context()
             for var in OWN_ENV:
                 ctx.unsetenv(var)
-            app.launch([], ctx)
+            launch_app(app, ctx)
         except Exception as e:
             print("winshell: launch failed:", e, file=sys.stderr)
 
@@ -8609,7 +8642,12 @@ class WinShell(Gtk.Application):
             os.mkfifo(FIFO, 0o600)
         fd = os.open(FIFO, os.O_RDWR | os.O_NONBLOCK)
         self.buf = ""
-        GLib.unix_fd_add_full(GLib.PRIORITY_HIGH, fd, GLib.IOCondition.IN, self.on_fifo)
+        try:                                # GLib >= 2.86: GLibUnix
+            gi.require_version("GLibUnix", "2.0")
+            from gi.repository import GLibUnix
+            GLibUnix.fd_add_full(GLib.PRIORITY_HIGH, fd, GLib.IOCondition.IN, self.on_fifo)
+        except (ImportError, ValueError, AttributeError):
+            GLib.unix_fd_add_full(GLib.PRIORITY_HIGH, fd, GLib.IOCondition.IN, self.on_fifo)
         open(READY, "w").write(str(os.getpid()))
 
     def do_activate(self):

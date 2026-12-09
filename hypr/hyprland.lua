@@ -59,6 +59,9 @@ hl.on("hyprland.start", function()
     -- tray icon to it once, it must outlive winshell restarts
     hl.exec_cmd("python3 -I " .. home .. "/.config/hypr/winshell/sni-watcher.py")
     hl.exec_cmd(winshell .. " supervise")
+    -- Steam's notifications above the taskbar (X11 side, see the file);
+    -- started again should XWayland ever restart
+    hl.exec_cmd("sh -c 'while :; do python3 -I " .. home .. "/.config/hypr/winshell/steam-toasts.py; sleep 5; done'")
     hl.exec_cmd("hypridle")                    -- lock / screen off when idle
     hl.exec_cmd(scripts .. "/lock.sh --standby")   -- lock screen waits ready: Win + L locks at once
     -- clipboard history for Win + V (winshell/clipstore.py keeps the last 25)
@@ -549,6 +552,10 @@ OWN_TITLEBAR = { "brave-browser", "discord", "vesktop", "webcord", "steam",
                  "obsidian", "slack", "firefox", "org.mozilla.firefox",
                  "code", "code-oss", "codium", "vscodium", "VSCodium",
                  "com.visualstudio.CodeOSS",    -- VSCodium on Wayland
+                 -- the same apps as Flatpaks (their window class is the app ID)
+                 "md.obsidian.Obsidian", "com.discordapp.Discord", "dev.vencord.Vesktop",
+                 "com.brave.Browser", "com.slack.Slack", "com.visualstudio.code",
+                 "com.vscodium.codium", "com.valvesoftware.Steam",
                  -- winshell's settings dialogs: their own bar with – and X
                  -- only (fixed size, no maximize, no snapping)
                  "io.github.noe1.winshell",
@@ -589,6 +596,8 @@ function AppMaximized(addr, on)
 end
 
 local function work_area(mon)
+    -- a screen unplugged meanwhile reads empty: then the active one
+    if not mon or not mon.reserved or not mon.width then mon = hl.get_active_monitor() end
     local r, s = mon.reserved, mon.scale
     return mon.x + r.left, mon.y + r.top,
            math.floor(mon.width / s) - r.left - r.right,
@@ -702,7 +711,12 @@ CHROMIUM_APPS = { ["brave-browser"] = true, ["chromium"] = true, ["chromium-brow
                   ["google-chrome"] = true, ["microsoft-edge"] = true, ["discord"] = true,
                   ["vesktop"] = true, ["webcord"] = true, ["obsidian"] = true, ["slack"] = true,
                   ["code"] = true, ["code-oss"] = true, ["codium"] = true, ["vscodium"] = true,
-                  ["com.visualstudio.codeoss"] = true, ["spotify"] = true }
+                  ["com.visualstudio.codeoss"] = true, ["spotify"] = true,
+                  -- Flatpaks (window class = app ID, lower case here)
+                  ["md.obsidian.obsidian"] = true, ["com.discordapp.discord"] = true,
+                  ["dev.vencord.vesktop"] = true, ["com.brave.browser"] = true,
+                  ["com.slack.slack"] = true, ["com.visualstudio.code"] = true,
+                  ["com.vscodium.codium"] = true, ["com.spotify.client"] = true }
 local heal_pending, heal_quiet = {}, {}
 local function is_chromium(w)
     return w and not w.xwayland and CHROMIUM_APPS[(w.class or ""):lower()] or false
@@ -875,11 +889,125 @@ end
 hl.on("monitor.added", function() later(1500, x11_workarea) end)
 hl.on("monitor.removed", function() later(1500, x11_workarea) end)
 
+-- Steam's notifications ("… is now playing", messages) are moved above the
+-- taskbar by winshell/steam-toasts.py on the X11 side (they place themselves
+-- – moved by Hyprland, picture and clicks would part). Here they only stay
+-- on top of the windows, like notifications: a window opened while one is
+-- showing went over it.
+-- They must never take the keyboard: Hyprland gave each toast the focus,
+-- so Brave & co. took no typing while one showed – and afterwards the
+-- keyboard didn't always find its way back (typing stayed dead until the
+-- window was resized). A rule keeps them unfocused; should one get the focus
+-- anyway (its title not known yet), it goes straight back.
+hl.window_rule({
+    name  = "steam-toasts-no-focus",
+    match = { class = "^[Ss]team$", title = "^notificationtoasts.*", xwayland = true },
+    no_focus = true,
+    no_initial_focus = true,
+})
+local steam_toasts = {}         -- address -> true while one is showing
+local last_real_active          -- the last window that isn't a Steam pop-up
+-- a small Steam X11 window without a real title: a toast (untitled when it
+-- appears – then Steam slides it in) or a menu
+local function steam_popup(w)
+    return w and w.xwayland and (w.class or ""):lower() == "steam" and w.size
+           and w.size.y <= 200 and w.size.x <= 600
+           and ((w.title or "") == "" or (w.title or ""):match("^notificationtoasts")) or false
+end
+-- a toast: titled so, or such a pop-up resting in a screen's bottom right
+-- corner (steam-toasts.py puts it there)
+local function is_toast(w)
+    if not steam_popup(w) then return false end
+    if (w.title or ""):match("^notificationtoasts") then return true end
+    local mon = w.monitor or hl.get_active_monitor()
+    if not mon or not mon.width then return false end
+    local mx, my = mon.x + math.floor(mon.width / mon.scale), mon.y + math.floor(mon.height / mon.scale)
+    return w.at.x + w.size.x >= mx - 40 and w.at.y + w.size.y >= my - 160
+end
+local function focus_back(a)
+    local cur = hl.get_active_window()
+    if cur and cur.address == a and last_real_active and last_real_active ~= a
+       and hl.get_window("address:" .. last_real_active) then
+        hl.dispatch(hl.dsp.focus({ window = "address:" .. last_real_active }))
+    end
+end
+function SteamToast(w)
+    if not steam_popup(w) then return false end
+    local a = w.address
+    local function check()
+        local t = hl.get_window("address:" .. a)
+        if not is_toast(t) then return end
+        local sel = "address:" .. a
+        if not steam_toasts[a] then
+            steam_toasts[a] = true
+            hl.dispatch(hl.dsp.window.set_prop({ prop = "no_focus", value = "1", window = sel }))
+        end
+        hl.dispatch(hl.dsp.window.alter_zorder({ mode = "top", window = sel }))
+        focus_back(a)
+    end
+    check()
+    later(400, check)           -- it appears mid-screen, then Steam slides it into the corner
+    later(1000, check)
+    return true
+end
+-- steam-toasts.py: hide a toast while Steam slides it (each of Steam's steps
+-- showed for a frame at Steam's own, lower place – it jittered at the bottom)
+-- and fade it in once it rests above the taskbar; hidden again when Steam
+-- starts sliding it out. Applies to small Steam pop-ups near a screen's bottom.
+function SteamToastAlpha(v)
+    for _, w in ipairs(hl.get_windows() or {}) do
+        local mon = steam_popup(w) and w.monitor
+        if mon and mon.height then
+            local mb = mon.y + math.floor(mon.height / mon.scale)
+            if w.at.y + w.size.y >= mb - 250 then
+                for _, p in ipairs({ "opacity", "opacity_inactive" }) do
+                    hl.dispatch(hl.dsp.window.set_prop({ prop = p, value = tostring(v),
+                                                         window = "address:" .. w.address }))
+                end
+            end
+        end
+    end
+end
+
+hl.on("window.active", function()
+    local cur = hl.get_active_window()
+    if not cur then return end
+    if steam_toasts[cur.address] then
+        focus_back(cur.address)         -- a toast got the keyboard after all: give it back
+    elseif not steam_popup(cur) then
+        last_real_active = cur.address
+    end
+end)
+-- another window opened or brought up while a toast shows: the toast on top again
+local function toasts_on_top()
+    for a in pairs(steam_toasts) do
+        if hl.get_window("address:" .. a) then
+            hl.dispatch(hl.dsp.window.alter_zorder({ mode = "top", window = "address:" .. a }))
+        else
+            steam_toasts[a] = nil
+        end
+    end
+end
+hl.on("window.active", function() if next(steam_toasts) then later(30, toasts_on_top) end end)
+hl.on("window.close", function(ev)
+    local w = event_window(ev)
+    if w and w.address then steam_toasts[w.address] = nil end
+end)
+-- the title can come a moment after the window appeared
+hl.on("window.title", function(ev)
+    local w = event_window(ev)
+    if w and w.xwayland and (w.title or ""):match("^notificationtoasts") and not steam_toasts[w.address] then
+        SteamToast(w)
+    end
+end)
+
 hl.on("window.open", function(ev)
     local w = event_window(ev) or hl.get_active_window()
     if not w or not w.floating then return end
+    if next(steam_toasts) then later(30, toasts_on_top) end
     if w.xwayland then
         x11_workarea()
+        if SteamToast(w) then return end
         -- X11 apps place their windows themselves (Steam's menus, friends
         -- list, notifications): moved by Hyprland they're drawn in one place
         -- and take the mouse in another. Only far too big ones are fitted.
@@ -1153,8 +1281,9 @@ function WinMaxWindow(addr)
     local w = hl.get_window("address:" .. addr)
     if not w or max_toggled[w.address] then return end
     if app_fullscreen[w.address] or fs_just_left[w.address] then return end    -- full screen in / out
-    max_toggled[w.address] = true
-    later(500, function() max_toggled[w.address] = nil end)
+    local a = w.address                 -- now: a closed window has no address later
+    max_toggled[a] = true
+    later(500, function() max_toggled[a] = nil end)
     if saved_geometry[w.address] or w.fullscreen_client == 1 then
         WinMax("restore", w)
     else

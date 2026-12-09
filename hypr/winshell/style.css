@@ -600,7 +600,7 @@ window.start-window { background: rgba(0, 0, 0, 0.004); }
     outline: none;
     font-size: 13px;
 }
-.search-box entry > image { opacity: 0; min-width: 0; min-height: 0; margin: 0; padding: 0; -gtk-icon-size: 0; }
+.search-box entry > image { opacity: 0; min-width: 0; min-height: 0; margin: 0; padding: 0; -gtk-icon-size: 1px; }   /* 0 makes GTK complain (size > 0) */
 .search-box entry text placeholder { color: rgba(255, 255, 255, 0.6); }
 .start-head { padding: 22px 24px 10px 24px; }
 .start-title { font-size: 14px; font-weight: 600; }
