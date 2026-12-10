@@ -1,0 +1,90 @@
+diff --git a/src/controlCenter/controlCenter.vala b/src/controlCenter/controlCenter.vala
+index 7c2480e..f0a29b1 100644
+--- a/src/controlCenter/controlCenter.vala
++++ b/src/controlCenter/controlCenter.vala
+@@ -130,6 +130,8 @@ namespace SwayNotificationCenter {
+                     || this.monitor_name != monitor_name) {
+                     this.monitor_name = null;
+                     set_anchor ();
++                } else if (this.visible) {
++                    animate_size ();
+                 }
+             });
+         }
+@@ -228,6 +230,56 @@ namespace SwayNotificationCenter {
+             }
+         }
+ 
++        /*
++         * hyprland-windows: a new height / top margin while the panel is
++         * open (winshell makes it smaller once the last notification is
++         * gone, bigger when one arrives) glides there – stock swaync only
++         * took it at the next opening, so after "Clear all" the empty panel
++         * stayed big. The layer surface covers the screen, the panel is a
++         * widget in it: its size request and top margin are animated
++         * (bottom edge stays put: winshell moves the margin by the same amount).
++         */
++        private uint resize_tick = 0;
++        private const int64 RESIZE_US = 260000;
++
++        private void animate_size () {
++            if (resize_tick != 0) {
++                remove_tick_callback (resize_tick);
++                resize_tick = 0;
++            }
++            int to_h = ConfigModel.instance.control_center_height;
++            int to_m = ConfigModel.instance.control_center_margin_top;
++            int w = ConfigModel.instance.control_center_width;
++            int from_h = window.get_height ();
++            int from_m = window.get_margin_top ();
++            if (!ConfigModel.instance.layer_shell_cover_screen
++                || ConfigModel.instance.fit_to_screen || to_h < 1 || from_h < 1
++                || (from_h == to_h && from_m == to_m)) {
++                set_anchor ();
++                return;
++            }
++            int64 start = -1;
++            resize_tick = add_tick_callback ((widget, clock) => {
++                int64 now = clock.get_frame_time ();
++                if (start < 0) {
++                    start = now;
++                }
++                double t = double.min (1.0, (now - start) / (double) RESIZE_US);
++                double e = 1.0 - Math.pow (1.0 - t, 3);     // ease-out
++                int h = (int) Math.round (from_h + (to_h - from_h) * e);
++                int m = (int) Math.round (from_m + (to_m - from_m) * e);
++                window.set_size_request (w, h);
++                box.set_size_request (w, h);
++                window.set_margin_top (m);
++                if (t >= 1.0) {
++                    resize_tick = 0;
++                    set_anchor ();
++                    return Source.REMOVE;
++                }
++                return Source.CONTINUE;
++            });
++        }
++
+         /** Resets the UI positions */
+         private void set_anchor () {
+             debug ("ControlCenter set_anchor");
+diff --git a/src/swayncDaemon/swayncDaemon.vala b/src/swayncDaemon/swayncDaemon.vala
+index db49770..f992a7c 100644
+--- a/src/swayncDaemon/swayncDaemon.vala
++++ b/src/swayncDaemon/swayncDaemon.vala
+@@ -97,6 +97,15 @@ namespace SwayNotificationCenter {
+             noti_daemon.hide_latest_floating_notification (close);
+         }
+ 
++        /**
++         * hyprland-windows: hides one popup – the notification stays in the
++         * Control Center (winshell's limit of popups on screen used
++         * CloseNotification, which deleted it from there too)
++         */
++        public void hide_notification (uint32 id) throws DBusError, IOError {
++            floating_notifications.remove_notification (id);
++        }
++
+         /** Hides all popup notifications (closes transient) */
+         public inline void hide_all_notifications () throws DBusError, IOError {
+             noti_daemon.remove_all_floating_notifications (true, null);

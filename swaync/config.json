@@ -23,7 +23,7 @@
     "timeout-critical": 0,
     "keyboard-shortcuts": true,
     "image-visibility": "when-available",
-    "notification-grouping": true,
+    "notification-grouping": false,
     "transition-time": 180,
     "hide-on-clear": false,
     "hide-on-action": true,
@@ -33,6 +33,11 @@
             "exec": "sh -c 'exec \"$HOME/.config/hypr/winshell/winshell-ctl\" notified \"$SWAYNC_ID\" \"$SWAYNC_URGENCY\"'",
             "summary": ".*",
             "run-on": "receive"
+        },
+        "focus-on-click": {
+            "exec": "sh -c 'exec \"$HOME/.config/hypr/winshell/winshell-ctl\" notif-click \"${SWAYNC_DESKTOP_ENTRY:--}\" \"$SWAYNC_APP_NAME\"'",
+            "summary": ".*",
+            "run-on": "action"
         }
     },
     "widgets": [

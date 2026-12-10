@@ -6,6 +6,7 @@
 #   winshell-ctl settings [hide]   the settings flyout (Win + I)
 #   winshell-ctl tray [menu | hide <id> | show <id>]   hidden-icons flyout, first icon menu, hide/show an icon
 #   winshell-ctl notified <id> <urgency>   (swaync script: keeps at most 3 popups)
+#   winshell-ctl notif-click <desktop-entry|-> <app name>   (swaync script: brings the app up)
 #   winshell-ctl start | restart
 #   winshell-ctl supervise   keep winshell (and so the taskbar) running, restart
 #                            it if it ever crashes (Hyprland autostart)

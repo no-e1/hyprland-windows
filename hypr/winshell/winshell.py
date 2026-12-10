@@ -1446,6 +1446,8 @@ class Switcher:
                     if wid.lstrip("-").isdigit():
                         GLib.idle_add(SHELL.deskslide.changed, int(wid),
                                       GLib.get_monotonic_time() / 1e6)
+                elif ev == "urgent" and data and SHELL:
+                    GLib.idle_add(lambda a="0x" + data: SHELL.on_urgent(a) and False)
                 elif ev == "activewindowv2" and data:
                     GLib.idle_add(self.schedule_capture, "0x" + data)
                 elif ev == "closewindow" and data:
@@ -8905,10 +8907,57 @@ class WinShell(Gtk.Application):
         self.popups.append((int(nid), until))
         while len(self.popups) > self.POPUP_LIMIT:
             oldest, _ = self.popups.pop(0)
+            # only its popup goes, it stays in the notification center (our
+            # swaync build: tools/swaync-winshell.patch); CloseNotification
+            # deleted it from there too – stock swaync has nothing else
             try:
-                self.swaync_call("CloseNotification", GLib.Variant("(u)", (oldest,)))
-            except Exception as e:
-                print("winshell: can't close notification:", e, file=sys.stderr)
+                self.swaync_call("HideNotification", GLib.Variant("(u)", (oldest,)))
+            except Exception:
+                try:
+                    self.swaync_call("CloseNotification", GLib.Variant("(u)", (oldest,)))
+                except Exception as e:
+                    print("winshell: can't close notification:", e, file=sys.stderr)
+
+    # ── a click on a notification brings its app to the front ──
+    # swaync hands the app an activation token, but Discord & co. (Electron
+    # on Wayland) still didn't come up: the chat opened behind the terminal.
+    # So winshell brings the app's window up itself (swaync script, run-on
+    # "action" in swaync/config.json) – and, should the app only mark its
+    # window urgent a moment later, that one (on_urgent).
+    NOTIF_CLICK_S = 4
+
+    def notification_clicked(self, entry, app):
+        entry = "" if entry == "-" else entry.lower()
+        app = app.lower()
+        self.notif_click = time.monotonic()
+        GLib.timeout_add(250, lambda: self.focus_notifier(entry, app) and False)
+
+    def focus_notifier(self, entry, app):
+        def score(c):
+            cls = (c.get("class") or "").lower()
+            if not cls:
+                return 0
+            if cls in (entry, app) or (entry and cls.endswith("." + entry)):
+                return 3
+            if entry and (entry in cls or cls in entry):
+                return 2
+            if len(app) >= 3 and (app in cls or cls in app.replace(" ", "")):
+                return 1
+            return 0
+        wins = [c for c in hypr_json("clients") or [] if c.get("mapped") and c.get("address")]
+        best = max((score(c) for c in wins), default=0)
+        if not best:
+            return
+        c = min((c for c in wins if score(c) == best), key=lambda c: c.get("focusHistoryID", 99))
+        if (hypr_json("activewindow") or {}).get("address") != c["address"]:
+            self.switcher.focus(c["address"], c["class"], tries=4)
+
+    def on_urgent(self, addr):
+        if time.monotonic() - getattr(self, "notif_click", -99) > self.NOTIF_CLICK_S:
+            return
+        c = next((c for c in hypr_json("clients") or [] if c.get("address") == addr), None)
+        if c and (hypr_json("activewindow") or {}).get("address") != addr:
+            self.switcher.focus(addr, c.get("class", ""), tries=4)
 
     @staticmethod
     def swaync_call(method, args=None):
@@ -9232,6 +9281,8 @@ class WinShell(Gtk.Application):
                 threading.Thread(target=first_line, args=(w,), daemon=True).start()
         elif what == "notified":                # swaync script: a notification arrived
             self.limit_popups(args[1] if len(args) > 1 else "", args[2] if len(args) > 2 else "")
+        elif what == "notif-click":             # swaync script: a notification was clicked
+            self.notification_clicked(args[1] if len(args) > 1 else "-", " ".join(args[2:]))
         elif what == "debug":
             b = self.qs.backdrop
             print(f"winshell: backdrop visible={b.get_visible()} mapped={b.get_mapped()} "
