@@ -4063,8 +4063,31 @@ def app_fields(name, alt_names, generic, keywords, executable, description):
 
 
 # ── Start menu (Windows 11 layout) ─────────────────────────────────────────
+class FixedWidthBox(Gtk.Box):
+    """A box exactly `width` px wide (unless its content can't get any
+    narrower). The start menu's panel: an ellipsized label still asks for
+    its whole text as natural width, so one long search result (a file
+    name, "OpenJDK 25 for x86_64 Monitoring & Management Console (…)") made
+    the menu – and every app tile with it – stretch over the whole screen;
+    the layer surface then kept that size."""
+    def __init__(self, width, **kw):
+        super().__init__(**kw)
+        self.fixed_width = width
+
+    def do_measure(self, orientation, for_size):
+        if orientation == Gtk.Orientation.HORIZONTAL:
+            mn = Gtk.Box.do_measure(self, orientation, -1)[0]
+            w = max(mn, self.fixed_width)
+            return w, w, -1, -1
+        if for_size < 0:
+            for_size = max(Gtk.Box.do_measure(self, Gtk.Orientation.HORIZONTAL, -1)[0],
+                           self.fixed_width)
+        return Gtk.Box.do_measure(self, orientation, for_size)
+
+
 class StartMenu:
     COLS = 6
+    WIDTH = 640                 # px, the panel's content (style.css .start: min-width)
 
     def __init__(self, app, shell):
         self.shell = shell
@@ -4081,7 +4104,7 @@ class StartMenu:
         keys.connect("key-pressed", self.on_key)
         self.win.add_controller(keys)
 
-        panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        panel = FixedWidthBox(self.WIDTH, orientation=Gtk.Orientation.VERTICAL)
         panel.add_css_class("start")
         panel.add_css_class("flyout")
         panel.set_overflow(Gtk.Overflow.HIDDEN)
