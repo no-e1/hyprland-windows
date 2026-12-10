@@ -889,6 +889,70 @@ end
 hl.on("monitor.added", function() later(1500, x11_workarea) end)
 hl.on("monitor.removed", function() later(1500, x11_workarea) end)
 
+-- Steam scales itself, once, at its start (scripts/steam.sh: the scale of
+-- the screen you are on; it notes "<scale> <screen>" in
+-- $XDG_RUNTIME_DIR/steam-scale). Its main window doesn't always show up
+-- there (where it was last, or another screen): started for the 1.25
+-- external screen and opened on the laptop's at 2 it was far too small,
+-- the other way round huge. So the window goes to a screen with Steam's
+-- scale. If there is none (that screen unplugged), it stays: Steam is never
+-- restarted by itself (tried: during a config reload the screens briefly
+-- had other scales and Steam came back with a wrong one) – quit and start
+-- it again on the screen you want it on.
+local function steam_scale()
+    local f = io.open((os.getenv("XDG_RUNTIME_DIR") or "/tmp") .. "/steam-scale")
+    if not f then return nil end
+    local sc, name = (f:read("*l") or ""):match("^([%d.]+)%s*(%S*)")
+    f:close()
+    return tonumber(sc), name
+end
+-- the screen under a window's middle (w.monitor stays the old one for a
+-- while after the window was moved to another screen)
+local function screen_of(w)
+    local cx, cy = w.at.x + w.size.x / 2, w.at.y + w.size.y / 2
+    for _, m in ipairs(hl.get_monitors() or {}) do
+        if m.width and m.enabled ~= false and not m.is_mirror then
+            local mw, mh = m.width / m.scale, m.height / m.scale
+            if cx >= m.x and cx < m.x + mw and cy >= m.y and cy < m.y + mh then return m end
+        end
+    end
+    return w.monitor
+end
+function SteamFitScale()      -- global: hyprctl eval 'SteamFitScale()' to test
+    local sc, name = steam_scale()
+    if not sc then return end
+    for _, w in ipairs(hl.get_windows() or {}) do
+        local wm = w.at and w.size and screen_of(w)
+        if w.xwayland and (w.class or ""):lower() == "steam" and w.title == "Steam"
+           and wm and wm.scale then
+            if math.abs(wm.scale - sc) < 0.01 then return end
+            local target
+            for _, m in ipairs(hl.get_monitors() or {}) do
+                if m.enabled ~= false and not m.is_mirror and m.width
+                   and math.abs(m.scale - sc) < 0.01 and (not target or m.name == name) then
+                    target = m
+                end
+            end
+            if not target then return end
+            local x, y, ww, hh = work_area(target)
+            local sw, sh = math.min(w.size.x, ww), math.min(w.size.y, hh)
+            local sel = "address:" .. w.address
+            if sw ~= w.size.x or sh ~= w.size.y then
+                hl.dispatch(hl.dsp.window.resize({ x = sw, y = sh, window = sel }))
+            end
+            hl.dispatch(hl.dsp.window.move({ x = x + math.floor((ww - sw) / 2),
+                                             y = y + math.floor((hh - sh) / 2), window = sel }))
+            return
+        end
+    end
+end
+hl.on("window.open", function(ev)
+    local w = event_window(ev)
+    if w and w.xwayland and (w.class or ""):lower() == "steam" then later(1500, SteamFitScale) end
+end)
+hl.on("monitor.added", function() later(3000, SteamFitScale) end)
+hl.on("monitor.removed", function() later(3000, SteamFitScale) end)
+
 -- Steam's notifications ("… is now playing", messages) are moved above the
 -- taskbar by winshell/steam-toasts.py on the X11 side (they place themselves
 -- – moved by Hyprland, picture and clicks would part). Here they only stay

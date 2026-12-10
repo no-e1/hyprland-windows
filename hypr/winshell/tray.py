@@ -263,6 +263,20 @@ class Tray:
         self.conn.call(item.bus, item.path, item.iface, method, args, None,
                        Gio.DBusCallFlags.NONE, 3000, None, done)
 
+    def pid_of(self, item):
+        """The process behind a tray icon (0: unknown) – its windows are the
+        app's windows (Mullvad, Discord: same pid)."""
+        if getattr(item, "pid", None) is None:
+            try:
+                r = self.conn.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus",
+                                        "org.freedesktop.DBus", "GetConnectionUnixProcessID",
+                                        GLib.Variant("(s)", (item.bus,)), GLib.VariantType("(u)"),
+                                        Gio.DBusCallFlags.NONE, 500, None)
+                item.pid = r.unpack()[0]
+            except GLib.Error:
+                item.pid = 0
+        return item.pid
+
     # ── clicks ──
     def activate(self, item, widget):
         if item.props.get("ItemIsMenu") and item.menu_path:

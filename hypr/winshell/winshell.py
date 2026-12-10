@@ -830,6 +830,66 @@ class AppIcons:
 
 
 # ── Alt+Tab switcher ─────────────────────────────────────────────────────
+PRESS_MIN_MS = 70               # a window card is seen pressed in at least this long
+
+
+def press_card(card):
+    """A window card (Alt+Tab, Win+Tab) sinks in while the mouse button is
+    down (style.css .pressed)."""
+    card.add_css_class("pressed")
+    card.pressed_at = GLib.get_monotonic_time()
+
+
+def hook_card_click(widget, card, on_click):
+    """Click on a window card like on a button: pressed it sinks in, moved
+    off it (button still down) it comes back out, moved back on it sinks in
+    again; on_click only when let go over it. (GTK still reports a release
+    far outside as a click – that opened the window with no way back.)"""
+    card.held = False
+
+    def pressed(*_a):
+        card.held = True
+        press_card(card)
+
+    def released(g, _n, x, y):
+        g.set_state(Gtk.EventSequenceState.CLAIMED)
+        card.held = False
+        if widget.contains(x, y):
+            on_click()
+        else:
+            card.remove_css_class("pressed")
+
+    def cancel(*_a):
+        card.held = False
+        card.remove_css_class("pressed")
+
+    def moved(x, y):
+        if card.held:
+            (card.add_css_class if widget.contains(x, y) else card.remove_css_class)("pressed")
+
+    click = Gtk.GestureClick()
+    click.connect("pressed", pressed)
+    click.connect("released", released)
+    click.connect("cancel", cancel)
+    # the motion while the button is held (the click gesture stops reporting
+    # it once the pointer has moved a few pixels)
+    drag = Gtk.GestureDrag()
+    drag.connect("drag-update", lambda g, dx, dy: (lambda ok, sx, sy: ok and moved(sx + dx, sy + dy))(
+        *g.get_start_point()))
+    widget.add_controller(click)
+    widget.add_controller(drag)
+
+
+def after_press(card, fn):
+    """Let go of a pressed card: it stays in and fn (the switch) runs at once –
+    after a quick click only once the press has been seen (PRESS_MIN_MS)."""
+    held = (GLib.get_monotonic_time() - getattr(card, "pressed_at", 0)) // 1000
+    if held >= PRESS_MIN_MS:
+        fn()
+    else:
+        GLib.timeout_add(PRESS_MIN_MS - held, fn)
+
+
 class Thumb(Gtk.Picture):
     """A picture that always asks for the same size, whatever the texture."""
 
@@ -1090,13 +1150,9 @@ class Switcher:
                 pic.set_paintable(self.thumbs[c["address"]])
                 stack.set_visible_child_name("pic")
 
-            # clicked: the card is pressed in (style.css .card.pressed), and
-            # only once that is seen the switcher goes
-            click = Gtk.GestureClick()
-            click.connect("pressed", lambda *_a, card=card: card.add_css_class("pressed"))
-            click.connect("cancel", lambda *_a, card=card: card.remove_css_class("pressed"))
-            click.connect("released", lambda *_a, i=i, card=card: self.click_card(i, card))
-            card.add_controller(click)
+            # clicked: the card is pressed in (style.css .card.pressed) and
+            # stays in; letting go over it switches (click_card)
+            hook_card_click(card, card, lambda i=i, card=card: self.click_card(i, card))
             self.flow.append(card)
             self.cards.append(card)
         # as high as its rows (up to 80 % of the screen, then it scrolls)
@@ -1112,6 +1168,17 @@ class Switcher:
         self.scroll.set_min_content_height(min(h, self.scroll.get_max_content_height()))
 
     def monitor_size(self):
+        """Logical size of the screen the switcher / task view opens on (the
+        focused one). Hyprland's numbers first: GTK's monitor list lags
+        behind after plugging a screen in or out (stale or missing entry) –
+        the cards were then laid out for a narrower screen, 3 per row
+        instead of 4."""
+        hm = next((m for m in hypr_json("monitors") or [] if m.get("focused")), None)
+        if hm and hm.get("width") and hm.get("scale"):
+            w, h = hm["width"] / hm["scale"], hm["height"] / hm["scale"]
+            if hm.get("transform", 0) % 2:      # turned by 90° / 270°
+                w, h = h, w
+            return int(w), int(h)
         disp = Gdk.Display.get_default()
         mon = None
         surf = self.win.get_surface()
@@ -1149,8 +1216,6 @@ class Switcher:
                 adj.set_value(bottom - adj.get_page_size())
         return False
 
-    PICK_MS = 110               # a clicked card shows it is pressed before the switch
-
     def click_card(self, i, card):
         if getattr(self, "closing_item", False):
             card.remove_css_class("pressed")
@@ -1158,15 +1223,14 @@ class Switcher:
             return
         self.sel = i
         self.update_selection()
-        # let go: it springs back out right away (style.css: 90 ms), the
-        # switch comes when that is done – no later than before
-        card.remove_css_class("pressed")
+        # let go: the card stays pressed in and the window comes right away
+        # (it used to spring back out first – a bounce before the switch)
 
         def go():
             if self.visible and self.sel == i:
                 self.commit()
             return False
-        GLib.timeout_add(self.PICK_MS, go)
+        after_press(card, go)
 
     def pick(self, i):
         if getattr(self, "closing_item", False):
@@ -1373,6 +1437,8 @@ class Switcher:
                     # grim crashes when screens change or the config reloads
                     # under a running capture (twice when a screen was plugged in)
                     GLib.idle_add(lambda: self.pause_thumbs(3) and False)
+                    if ev == "configreloaded" and SHELL:
+                        GLib.idle_add(lambda: SHELL.screens_reapply() and False)
                 elif ev == "workspacev2" and data and SHELL and getattr(SHELL, "deskslide", None):
                     # a desktop spans all screens: the others follow (hyprland.lua)
                     GLib.idle_add(lambda: hypr_eval("DesktopSync()") and False)
@@ -5223,10 +5289,9 @@ class TaskView:
             stack.set_size_request(self.CARD_W, self.CARD_H)
         card.append(stack)
         card.pic, card.stack, card.addr = pic, stack, c["address"]
-        click = Gtk.GestureClick()
-        click.connect("released", lambda g, *_a, i=i: (g.set_state(Gtk.EventSequenceState.CLAIMED),
-                                                       self.open(i)))
-        stack.add_controller(click)
+        # like Alt+Tab: pressed in while the button is down, letting go opens
+        # the window (the card stays in, no bounce back first)
+        hook_card_click(stack, card, lambda: after_press(card, lambda: self.open(i)))
         self.cards.append(card)
         return card
 
@@ -8438,6 +8503,25 @@ class Taskbar:
             GLib.idle_add(self.place_overflow)
         return False
 
+    def tray_click(self, item, b):
+        """Left click on a tray icon: the app's window comes to the front.
+        Apps like Mullvad toggle their window on a click: open but behind
+        other windows (or minimized) it counts as shown for them, so the
+        first click hid it and only the second showed it. So: a window of
+        the app that is not the active one is brought up here; only the
+        active one (or none) goes to the app, which then hides / shows it."""
+        tray = self.shell.tray
+        pid = tray.pid_of(item)
+        wins = [c for c in hypr_json("clients") or []
+                if pid and c.get("pid") == pid and c.get("mapped") and c.get("address")]
+        if wins:
+            active = (hypr_json("activewindow") or {}).get("address")
+            if not any(c["address"] == active for c in wins):
+                c = min(wins, key=lambda c: c.get("focusHistoryID", 99))
+                self.shell.switcher.focus(c["address"], c["class"], tries=4)
+                return
+        tray.activate(item, b)
+
     def tray_button(self, item):
         pic = item.paintable(16)
         if isinstance(pic, str):
@@ -8450,7 +8534,7 @@ class Taskbar:
         b.set_tooltip_text(item.title)
         b.ident = item.ident
         tray = self.shell.tray
-        b.connect("clicked", lambda *_: tray.activate(item, b))
+        b.connect("clicked", lambda *_: self.tray_click(item, b))
         for num, fn in ((Gdk.BUTTON_SECONDARY, lambda: tray.menu(item, b)),
                         (Gdk.BUTTON_MIDDLE, lambda: tray.secondary(item))):
             g = Gtk.GestureClick(button=num)
@@ -8853,6 +8937,15 @@ class WinShell(Gtk.Application):
         if self.arrange_id:
             GLib.source_remove(self.arrange_id)
         self.arrange_id = GLib.timeout_add(800, self.arrange_bars)
+        if self.plug_id:
+            GLib.source_remove(self.plug_id)
+        self.plug_id = GLib.timeout_add(1000, self.screens_plugged)
+
+    def screens_reapply(self):
+        """hyprctl reload: Hyprland sets the screens back to monitors.lua
+        (written for another set of screens) – the external screen came
+        back at 100 % and in another place. Set them as winshell had them."""
+        self.plugged_combo = ""             # not None: also with one screen
         if self.plug_id:
             GLib.source_remove(self.plug_id)
         self.plug_id = GLib.timeout_add(1000, self.screens_plugged)
