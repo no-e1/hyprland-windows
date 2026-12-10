@@ -64,6 +64,9 @@ hl.on("hyprland.start", function()
     hl.exec_cmd("sh -c 'while :; do python3 -I " .. home .. "/.config/hypr/winshell/steam-toasts.py; sleep 5; done'")
     hl.exec_cmd("hypridle")                    -- lock / screen off when idle
     hl.exec_cmd(scripts .. "/lock.sh --standby")   -- lock screen waits ready: Win + L locks at once
+    -- Task Manager opens at once the first time too: its files read into
+    -- memory 20 s after login, at idle priority (see the script)
+    hl.exec_cmd(scripts .. "/prewarm-taskmanager.sh 20")
     -- clipboard history for Win + V (winshell/clipstore.py keeps the last 25)
     hl.exec_cmd("wl-paste --type text --watch python3 -I " .. home .. "/.config/hypr/winshell/clipstore.py text")
     hl.exec_cmd("wl-paste --type image/png --watch python3 -I " .. home .. "/.config/hypr/winshell/clipstore.py image")
