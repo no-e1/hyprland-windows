@@ -48,8 +48,11 @@ tools/build-swaync.sh      # optional: swaync with Windows-like slide-out animat
 
 Existing folders in `~/.config` are moved to `<name>.bak-<timestamp>`.
 Per machine (not in the repo): `hypr/monitors.lua` (written by the display
-settings) and `hypr/mouse.lua` (mouse settings). Your own additions go into
-`hypr/user.lua` (keyboard layout, …).
+settings), `hypr/mouse.lua` (mouse settings) and `hypr/user.lua` – your own
+settings (keyboard layout, …), made by `install.sh` from
+`hypr/user.example.lua` and never overwritten.
+
+Win + B and Win + 2 open the system's default browser.
 
 ## Keyboard shortcuts
 
@@ -74,6 +77,10 @@ Touchpad: 3 fingers down/up shows the desktop / brings the windows back,
 
 ## Requirements
 
+Developed and tested on **Fedora 44** (laptop with AMD graphics). The build
+scripts for the title bar plugin and swaync use Fedora containers; other
+distributions need Hyprland 0.57+ with the Lua config and may need changes.
+
 Hyprland 0.57+ (Lua config), python3-gobject, gtk4, gtk4-layer-shell,
 vte291-gtk4 (winterm), swaync, rofi, hypridle, hyprlock (fallback lock),
 NetworkManager, bluez, wireplumber, brightnessctl, playerctl, grim, slurp,
@@ -82,3 +89,10 @@ binutils (Hyprland needs its `nm` for the title bar plugin's hooks); for
 the settings: blueman, pavucontrol, nm-connection-editor,
 gnome-system-monitor; podman to build the plugins, plymouth-plugin-script
 for the boot sign-in theme.
+
+## Credits
+
+- Folder, file and system icons: [Win11 icon theme](https://github.com/yeyushengfan258/Win11-icon-theme)
+  by yeyushengfan258 (GPL-3.0) – `install.sh` downloads it, it is not part
+  of this repo
+- Font: Selawik by Microsoft (SIL Open Font License, `fonts/selawik/LICENSE.txt`)

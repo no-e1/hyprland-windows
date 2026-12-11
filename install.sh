@@ -15,6 +15,10 @@ for d in hypr waybar rofi swaync kitty; do
     ln -s "$REPO/$d" "$target"
 done
 
+# your own settings (keyboard layout, …): user.lua, made once from the
+# template and never overwritten (it isn't in the repo)
+[ -e "$REPO/hypr/user.lua" ] || cp "$REPO/hypr/user.example.lua" "$REPO/hypr/user.lua"
+
 # winterm, the terminal like Windows Terminal (needs vte291-gtk4): the
 # "winterm" command and its menu entry
 mkdir -p "$HOME/.local/bin" "$HOME/.local/share/applications"
@@ -32,6 +36,19 @@ for f in "$REPO"/icons/win11-*.svg; do
     ln -sf "$f" "$icons/$(basename "$f")"
 done
 gtk-update-icon-cache -f -t -q "$HOME/.local/share/icons/hicolor" 2>/dev/null || true   # a stale cache hides new icons
+# Windows 11 icons for folders, files and system UI: the Win11 icon theme
+# by yeyushengfan258 (GPL-3.0, github.com/yeyushengfan258/Win11-icon-theme),
+# fetched once if it isn't there; Win11-modern is built on top of it
+if [ ! -f "$HOME/.local/share/icons/Win11-dark/index.theme" ]; then
+    tmp=$(mktemp -d)
+    if git clone -q --depth 1 https://github.com/yeyushengfan258/Win11-icon-theme "$tmp/Win11-icon-theme"; then
+        bash "$tmp/Win11-icon-theme/install.sh" -d "$HOME/.local/share/icons" >/dev/null \
+            || echo "Win11 icon theme: install failed"
+    else
+        echo "Win11 icon theme: download failed (no network?) – run install.sh again later"
+    fi
+    rm -rf "$tmp"
+fi
 "$REPO/tools/make-icon-theme.sh" >/dev/null || echo "Win11-dark icon theme missing – skipped Win11-modern"
 
 # file type icons: archives as a Windows 11 "compressed folder", Word /
@@ -91,4 +108,5 @@ systemctl --user daemon-reload 2>/dev/null || true
 systemctl --user enable --now hyprbars-rebuild.path 2>/dev/null || true
 
 echo "Linked configs and icons."
+echo "Keyboard layout and other own settings: hypr/user.lua."
 echo "Title bars: run tools/build-hyprbars.sh once (needs podman)."

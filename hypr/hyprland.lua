@@ -2,8 +2,8 @@
 --  Hyprland in the style of Windows 11
 --  For Hyprland 0.57+ (Lua config)
 --
---  Personal tweaks (keyboard, monitors) belong in user.lua,
---  which is loaded at the end of this file.
+--  Personal tweaks (keyboard, monitors) belong in user.lua (made by
+--  install.sh from user.example.lua, not in the repo), loaded at the end.
 -- ════════════════════════════════════════════════════════════════
 
 local home     = os.getenv("HOME")
@@ -12,7 +12,7 @@ local winshell = home .. "/.config/hypr/winshell/winshell-ctl"
 
 local terminal    = "winterm"          -- like Windows Terminal (hypr/winshell/winterm.py); kitty stays installed
 local fileManager = "dolphin"
-local browser     = "brave-browser"
+local browser     = scripts .. "/browser.sh"     -- the default browser (Settings → Default apps)
 
 ---------------------------------------------------------------------
 -- Monitors
@@ -197,7 +197,7 @@ hl.config({ xwayland = { force_zero_scaling = true } })
 ---------------------------------------------------------------------
 hl.config({
     input = {
-        kb_layout  = "ch",   -- overridden in user.lua
+        kb_layout  = "us",   -- your own layout: user.lua
         kb_variant = "",
         numlock_by_default = true,
         -- Like Windows: focus changes on click, not on hover.
@@ -1990,7 +1990,7 @@ end)
 
 -- Win + 1/2/3: open or switch to the pinned taskbar apps
 hl.bind(win .. " + 1", hl.dsp.exec_cmd(scripts .. "/pinned.sh open '^org.kde.dolphin$' dolphin"))
-hl.bind(win .. " + 2", hl.dsp.exec_cmd(scripts .. "/pinned.sh open '^(brave-browser)$' brave-browser"))
+hl.bind(win .. " + 2", hl.dsp.exec_cmd(scripts .. "/browser.sh pinned"))
 hl.bind(win .. " + 3", hl.dsp.exec_cmd(scripts .. "/pinned.sh open '^io\\.github\\.noe1\\.winterm$' winterm"))
 
 -- Win + Tab: task view like Windows – the windows of this desktop and all

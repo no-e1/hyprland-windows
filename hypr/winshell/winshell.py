@@ -7969,7 +7969,17 @@ class Taskbar:
                      # (XDG_DATA_DIRS) – until then the window is just its class
                      "class:io.missioncenter.MissionCenter": "win11-taskmanager",
                      "class:io.github.noe1.winshell": "win11-settings-app"}
-    DEFAULT_PINNED = ["brave-browser.desktop", "winterm.desktop"]
+    @staticmethod
+    def default_pinned():
+        """First start: the default browser (whichever it is) and winterm."""
+        pinned = []
+        try:
+            info = Gio.AppInfo.get_default_for_uri_scheme("https")
+            if info and info.get_id():
+                pinned.append(info.get_id())
+        except Exception:
+            pass
+        return pinned + ["winterm.desktop"]
 
     def __init__(self, app, shell):
         self.shell = shell
@@ -8024,7 +8034,7 @@ class Taskbar:
                 cfg = json.load(f)
         except (OSError, ValueError):
             cfg = {}
-        cfg.setdefault("pinned", list(self.DEFAULT_PINNED))
+        cfg.setdefault("pinned", self.default_pinned())
         cfg.setdefault("tray_hidden", [])
         cfg.setdefault("tray_order", [])
         return cfg
@@ -9021,6 +9031,7 @@ class WinShell(Gtk.Application):
         if self.plug_id:
             GLib.source_remove(self.plug_id)
         self.plug_id = GLib.timeout_add(1000, self.screens_plugged)
+        GLib.timeout_add(1500, lambda: self.refit_when_bars_ready() and False)
 
     def screens_plugged(self):
         """Another set of screens is plugged in (a docking station, a cable):
@@ -9106,7 +9117,32 @@ class WinShell(Gtk.Application):
             self.arrange_tries = 0
         self.flyouts_on(None)
         self.taskbar.refresh()
+        self.refit_when_bars_ready()
         return False
+
+    def refit_when_bars_ready(self, tries=30):
+        """While a taskbar is away (winshell starting or restarting, screens
+        changing) Hyprland gives its space to the windows, and maximized ones
+        were fitted to the whole screen – under the taskbar once it was back
+        (it only reserves its space again 2–3 s later). So: as soon as every
+        screen has its taskbar's space reserved again, all windows are fitted
+        once more (hyprland.lua FitWindowsToScreens)."""
+        if getattr(self, "refit_id", 0):
+            GLib.source_remove(self.refit_id)
+        left = [tries]
+
+        def check():
+            mons = [m for m in hypr_json("monitors") or [] if not m.get("disabled")]
+            ready = mons and all(len(m.get("reserved") or []) == 4 and m["reserved"][3] > 0
+                                 for m in mons)
+            left[0] -= 1
+            if ready or left[0] <= 0:
+                self.refit_id = 0
+                if ready:
+                    hypr_eval("FitWindowsToScreens()")
+                return False
+            return True
+        self.refit_id = GLib.timeout_add(200, check)
 
     def screens_snapshot(self):
         """Which desktop is on which screen, which one each screen shows and
