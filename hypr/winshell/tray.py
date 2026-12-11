@@ -82,16 +82,89 @@ class TrayItem:
             tex = icon_texture(theme, name, size)
             return tex or name
         if pixmaps:
-            return pixmap_texture(pixmaps, size * 2)
+            sharp = discord_texture(self.props.get("Id"), pixmaps, size)
+            return sharp or pixmap_texture(pixmaps, size * 2)
         return name or "application-x-executable"
 
 
-def icon_texture(theme, name, size):
-    """A theme icon as a texture with the pixels of the biggest screen scale."""
+def screen_scale():
+    """The biggest scale of all screens (2 on a 200 % screen)."""
     scale = 1
     mons = Gdk.Display.get_default().get_monitors()
     for i in range(mons.get_n_items()):
         scale = max(scale, mons.get_item(i).get_scale())
+    return scale
+
+
+# Discord sends its tray icon only at 24 × 24 px (IconPixmap) – stretched to
+# 32 px on a 200 % screen it was blurry. Its own app folder has the same
+# icons for Windows in every size (images/systemtray/win32, 16 – 80 px):
+# the state is found by comparing the pixmap with its Linux icons (24 px),
+# then the Windows one for the screen's pixels is shown.
+DISCORD_TRAY = {}                   # pixmap bytes -> state ("tray-unread"), "" = unknown
+
+
+def discord_tray_dir():
+    import glob
+    home = GLib.get_home_dir()
+    dirs = []
+    for base in (home + "/.config/discord", home + "/.var/app/com.discordapp.Discord/config/discord"):
+        dirs += glob.glob(base + "/app-*/modules/discord_desktop_core-*/discord_desktop_core/app/images/systemtray")
+    def version(d):
+        v = d.split("/app-")[1].split("/")[0]
+        return [int(x) if x.isdigit() else 0 for x in v.split(".")]
+    return max(dirs, key=version) if dirs else None
+
+
+def discord_texture(item_id, pixmaps, size):
+    import glob
+    if not (item_id or "").lower().startswith("discord"):
+        return None
+    try:
+        w, h, data = max(pixmaps, key=lambda p: p[0])
+        data = bytes(data[:w * h * 4])
+        state = DISCORD_TRAY.get(data)
+        d = discord_tray_dir()
+        if state is None:
+            state = ""
+            if d:
+                rgba = bytearray(len(data))       # ARGB (network order) -> RGBA
+                rgba[0::4], rgba[1::4], rgba[2::4], rgba[3::4] = data[1::4], data[2::4], data[3::4], data[0::4]
+                for f in glob.glob(d + "/linux/*.png"):
+                    pb = GdkPixbuf.Pixbuf.new_from_file(f)
+                    if pb.get_width() != w or pb.get_height() != h or not pb.get_has_alpha():
+                        continue
+                    px = pb.get_pixels()
+                    rs = pb.get_rowstride()
+                    flat = b"".join(px[r * rs:r * rs + w * 4] for r in range(h))
+                    if flat == bytes(rgba):
+                        state = f.rsplit("/", 1)[1][:-4]
+                        break
+            DISCORD_TRAY[data] = state
+        if not state or not d:
+            return None
+        want = max(1, round(size * screen_scale()))
+        sizes = {}
+        for f in glob.glob(d + "/win32/" + state + "*.png"):
+            name = f.rsplit("/", 1)[1][:-4]
+            if name == state or name.startswith(state + "@"):    # "tray" must not take "tray-unread"
+                pb = GdkPixbuf.Pixbuf.new_from_file(f)
+                sizes[pb.get_width()] = pb
+        if not sizes:
+            return None
+        # the exact size, else the smallest bigger one (scaled down), else the biggest
+        bigger = [n for n in sizes if n >= want]
+        best = sizes[min(bigger)] if bigger else sizes[max(sizes)]
+        if best.get_width() != want:
+            best = best.scale_simple(want, want, GdkPixbuf.InterpType.HYPER)
+        return Gdk.Texture.new_for_pixbuf(best)
+    except (GLib.Error, ValueError, OSError):
+        return None
+
+
+def icon_texture(theme, name, size):
+    """A theme icon as a texture with the pixels of the biggest screen scale."""
+    scale = screen_scale()
     px = max(1, round(size * scale))
     try:
         icon = theme.lookup_icon(name, None, size, max(1, round(scale)), Gtk.TextDirection.NONE, 0)
