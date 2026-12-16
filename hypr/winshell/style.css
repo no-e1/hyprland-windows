@@ -1082,8 +1082,8 @@ window.shutdown-backdrop { background: rgba(0, 0, 0, 0.35); }
 
 /* ── Display settings (Win + I → Displays) ───────────────────────── */
 /* their title bar: like the hyprbars ones, only – and X (a fixed-size dialog) */
-.dlg-bar { min-height: 32px; padding: 0; margin: 0; background: #202020; }
-.dlg-title { font-family: "Inter", sans-serif; font-size: 10pt; color: #ffffff; padding-left: 12px; }
+.dlg-bar { min-height: 44px; padding: 0; margin: 0; background: #202020; }
+.dlg-title { font-family: "Inter", sans-serif; font-size: 12px; color: #ffffff; padding-left: 8px; }
 button.dlg-btn {
     min-width: 46px; min-height: 32px; padding: 0; margin: 0;
     border-radius: 0; border: none; box-shadow: none; outline: none;
@@ -1094,13 +1094,105 @@ button.dlg-btn:hover { background: rgba(255, 255, 255, 0.08); }
 button.dlg-btn:active { background: rgba(255, 255, 255, 0.05); }
 button.dlg-close:hover { background: #c42b1c; }
 button.dlg-close:active { background: #b22a1b; }
-window.display-settings { background: #202020; color: #ffffff; font-family: "Inter", sans-serif; }
-.ds-body { padding: 24px 28px; }
-.ds-title { font-size: 26px; font-weight: 600; }
-.ds-hint { color: rgba(255, 255, 255, 0.72); font-size: 13px; }
-.ds-canvas { background: #2b2b2b; border-radius: 8px; border: 1px solid rgba(255, 255, 255, 0.06); }
-.ds-info { font-size: 13px; color: rgba(255, 255, 255, 0.85); }
-.ds-check { font-size: 13px; }
+/* ── the Settings window, like Windows 11 (winshell.py SettingsWindow) ── */
+window.settings-window { background: #202020; color: #ffffff; font-family: "Inter", sans-serif; font-size: 13px; }
+button.dlg-back { min-width: 36px; min-height: 32px; padding: 0; margin: 0 0 0 6px; border: none; border-radius: 4px;
+                  background: transparent; box-shadow: none; }
+button.dlg-back:hover { background: rgba(255, 255, 255, 0.06); }
+button.dlg-back:disabled { opacity: 0.4; background: transparent; }
+.st-side { min-width: 264px; padding: 6px 16px 16px 16px; }
+.st-side.floating { background: #2c2c2c; border: 1px solid rgba(0, 0, 0, 0.36); border-radius: 0 8px 8px 0;
+                    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45); }
+.st-me { padding: 0 0 20px 0; }
+.st-user { font-size: 14px; font-weight: 600; }
+.st-name { font-size: 13.5px; }
+.st-sub { font-size: 12px; color: rgba(255, 255, 255, 0.62); }
+.st-none { padding: 10px 12px; }
+/* text field: a light edge at the bottom, the accent line while typing */
+.st-search { min-height: 32px; padding: 0 10px 0 12px; margin-bottom: 14px; border-radius: 4px;
+             background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(255, 255, 255, 0.08);
+             border-bottom-color: rgba(255, 255, 255, 0.54); }
+.st-search:focus-within { background: #1e1e1e; border-bottom: 2px solid #4cc2ff; }
+.st-search text { background: transparent; color: #ffffff; font-size: 13px; outline: none; }
+.st-search text > placeholder { color: rgba(255, 255, 255, 0.6); }
+button.st-nav { min-height: 36px; padding: 0; margin: 0 0 4px 0; border: none; border-radius: 4px; box-shadow: none;
+                background: transparent; color: #ffffff; font-weight: 400; }
+button.st-nav:hover { background: rgba(255, 255, 255, 0.045); }
+button.st-nav.selected { background: rgba(255, 255, 255, 0.065); }
+.st-nav-name { margin: 4px 8px 4px 14px; }
+/* the blue mark of what is chosen (categories, drop-down lists) */
+.st-pill { min-width: 3px; min-height: 16px; margin-right: 10px; border-radius: 2px; background: transparent; }
+button.selected .st-pill { background: #4cc2ff; }
+.st-body { outline: none; }
+.st-title { padding: 4px 32px 18px 20px; }
+button.st-up { min-height: 0; padding: 0; margin: 0; border: none; background: transparent; box-shadow: none; }
+button.st-up:hover label.st-parent { color: #ffffff; }
+.st-title label { font-size: 27px; font-weight: 600; }
+.st-title label.st-parent, .st-crumb { color: rgba(255, 255, 255, 0.62); opacity: 1; }
+.st-crumb { opacity: 0.62; }
+.st-page { padding: 0 32px 24px 20px; }
+.st-foot { padding: 12px 32px 16px 20px; }
+.st-section { font-size: 13.5px; font-weight: 600; margin: 22px 0 8px 2px; }
+/* cards: 3 px apart; a group's rows are divided by a dark line */
+.st-card, .st-group, .ds-canvas { background: #2b2b2b; border: 1px solid #1d1d1d; border-radius: 5px; margin-bottom: 3px; }
+.st-card { min-height: 66px; padding: 0 16px; }
+button.st-link { color: #ffffff; font-weight: 400; box-shadow: none; }
+button.st-link:hover { background: #323232; }
+button.st-link:active { background: #272727; }
+.st-first { margin-top: 0; }
+.st-onoff { font-size: 13.5px; }
+/* networks and devices in a card */
+.st-nets { padding: 4px; }
+.st-nets .net { padding: 12px; }
+.st-nets .net-name { font-size: 13.5px; }
+.st-nets .net-status { font-size: 12px; }
+.st-nets .empty-text { padding: 20px 0; }
+/* background pictures */
+.bg-now { border-radius: 8px; margin-bottom: 14px; }
+.bg-grid { padding: 10px 12px 12px 46px; border-top: 1px solid #1d1d1d; }
+.bg-grid > flowboxchild { padding: 0; background: transparent; }
+button.bg-tile { padding: 3px; border: 2px solid transparent; border-radius: 7px; background: transparent; box-shadow: none; }
+button.bg-tile:hover { background: rgba(255, 255, 255, 0.08); }
+button.bg-tile.selected { border-color: #4cc2ff; }
+.bg-pic { border-radius: 4px; background: rgba(255, 255, 255, 0.05); }
+button.st-head { min-height: 66px; padding: 0 16px; border: none; border-radius: 4px; box-shadow: none;
+                 background: transparent; color: #ffffff; font-weight: 400; }
+button.st-head:hover { background: rgba(255, 255, 255, 0.03); }
+.st-icon { margin-right: 18px; }
+.st-chevron { margin: 0 4px 0 16px; transition: transform 200ms ease-out; }
+.st-chevron.folded { transform: rotate(180deg); }
+.st-row { min-height: 50px; padding: 0 44px 0 54px; border-top: 1px solid #1d1d1d; }
+.st-value { font-size: 13px; color: rgba(255, 255, 255, 0.85); }
+/* check box: 20 px, filled with the accent colour and a thin dark check */
+.st-check { font-size: 13.5px; outline: none; }
+.st-check check { min-width: 18px; min-height: 18px; margin: 0 12px 0 0; padding: 0; border-radius: 4px;
+                  border: 1px solid rgba(255, 255, 255, 0.54); background: rgba(0, 0, 0, 0.14); box-shadow: none;
+                  color: transparent; -gtk-icon-source: none; -gtk-icon-size: 16px;
+                  transition: background-color 120ms ease-out, border-color 120ms ease-out; }
+.st-check:hover check { background: rgba(255, 255, 255, 0.04); }
+.st-check:checked check { background: #4cc2ff; border-color: #4cc2ff; -gtk-icon-source: -gtk-icontheme("win11-check-dark"); }
+.st-check:checked:hover check { background: #48b2e9; border-color: #48b2e9; }
+.st-check:disabled { opacity: 0.5; }
+.st-check radio { min-width: 18px; min-height: 18px; margin: 0 12px 0 0; padding: 0; border-radius: 999px;
+                  border: 1px solid rgba(255, 255, 255, 0.54); background: rgba(0, 0, 0, 0.14); box-shadow: none;
+                  -gtk-icon-source: none; -gtk-icon-size: 10px; transition: border-width 120ms ease-out; }
+.st-check radio:checked { min-width: 10px; min-height: 10px; border: 5px solid #4cc2ff; background: #000000; }
+/* drop-down */
+button.st-combo { min-height: 30px; min-width: 110px; padding: 0 11px; border-radius: 4px; font-weight: 400; color: #ffffff;
+                  background: rgba(255, 255, 255, 0.06); box-shadow: none;
+                  border: 1px solid rgba(255, 255, 255, 0.07); border-top-color: rgba(255, 255, 255, 0.093); }
+button.st-combo:hover { background: rgba(255, 255, 255, 0.084); }
+button.st-combo:active { background: rgba(255, 255, 255, 0.033); color: rgba(255, 255, 255, 0.79); }
+button.st-combo:disabled { opacity: 0.45; }
+.st-combo-text { font-size: 13.5px; }
+popover.st-list { font-family: "Inter", sans-serif; }
+popover.st-list > contents { background: #2c2c2c; border: 1px solid rgba(0, 0, 0, 0.36); border-radius: 8px; padding: 4px;
+                             color: #ffffff; box-shadow: 0 8px 16px rgba(0, 0, 0, 0.3); }
+button.st-option { min-height: 32px; padding: 0 12px 0 0; margin: 2px 0; border: none; border-radius: 4px; box-shadow: none;
+                   outline: none; background: transparent; color: #ffffff; font-size: 13.5px; font-weight: 400; }
+button.st-option:hover, button.st-option:focus-visible, button.st-option.selected { background: rgba(255, 255, 255, 0.06); }
+/* display page */
+.ds-canvas { padding: 14px 16px; }
 .ds-button {
     min-height: 32px; padding: 0 18px; border-radius: 4px; font-size: 13px;
     background: rgba(255, 255, 255, 0.07); border: 1px solid rgba(255, 255, 255, 0.08); box-shadow: none;
@@ -1119,8 +1211,6 @@ window.display-settings { background: #202020; color: #ffffff; font-family: "Int
     min-width: 180px; padding: 4px 24px; border-radius: 12px;
     background: rgba(32, 32, 32, 0.92); border: 1px solid rgba(255, 255, 255, 0.12);
 }
-.ds-drop button { min-height: 30px; padding: 0 10px; border-radius: 4px;
-                  background: rgba(255, 255, 255, 0.07); border: 1px solid rgba(255, 255, 255, 0.08); }
 
 /* ── Win + P (project) ───────────────────────────────────────────── */
 .project { min-width: 300px; padding: 16px 18px 14px 18px; }
@@ -1153,28 +1243,3 @@ button.ds-keep.counting:active { background-color: #22678f; background-image: li
     from { background-size: 100% 100%; }
     to   { background-size: 0% 100%; }
 }
-
-/* ── Settings (Win + I): a Windows 11 flyout in the middle of the screen ── */
-.settings-menu {
-    min-width: 420px;
-    padding: 16px 12px 12px 12px;
-    background: rgb(32, 32, 32);
-    border: 1px solid rgba(255, 255, 255, 0.08);
-    border-radius: 8px;
-}
-.sm-title { font-size: 20px; font-weight: 600; margin: 2px 8px 14px 8px; }
-.sm-search { margin: 0 4px 10px 4px; }
-.sm-row {
-    min-height: 52px;
-    padding: 0 14px 0 0;
-    border-radius: 6px;
-}
-.sm-row:hover { background: rgba(255, 255, 255, 0.05); }
-.sm-row.selected { background: rgba(255, 255, 255, 0.07); }
-.sm-pill { min-width: 3px; min-height: 16px; margin: 0 9px 0 0; border-radius: 999px; background: transparent; }
-.sm-row.selected .sm-pill { background: #4cc2ff; }
-.sm-icon { margin: 0 14px 0 4px; }
-.sm-name { font-size: 14px; }
-.sm-sub { font-size: 12px; color: rgba(255, 255, 255, 0.6); }
-.sm-chevron { opacity: 0.55; }
-.sm-empty { color: rgba(255, 255, 255, 0.6); font-size: 13px; margin: 24px 0; }

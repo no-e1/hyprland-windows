@@ -3,6 +3,7 @@
 #   wallpaper.sh <file>     set a file
 #   wallpaper.sh pick       choose from a menu (Win + W): your wallpapers
 #                           and a link to find more online (wallhaven.cc)
+#   wallpaper.sh online     open the page with more pictures
 #   wallpaper.sh next       next picture in the folder
 #   wallpaper.sh restore    restore the last one (autostart)
 #
@@ -37,7 +38,14 @@ apply() {
     printf '%s\n' "$f" > "$STATE"
 }
 
+online() {
+    xdg-open "$ONLINE" >/dev/null 2>&1 &
+    notify-send -i preferences-desktop-wallpaper "Background" \
+        "Save a picture you like into Pictures/Wallpapers – then it shows up under Win + W."
+}
+
 case "${1:-restore}" in
+    online) online ;;
     restore)
         f=$(cat "$STATE" 2>/dev/null)
         # gone, or not from the wallpaper folder: the first one there
@@ -61,12 +69,7 @@ case "${1:-restore}" in
                     list_walls | while read -r f; do entry "$f" ""; done
                   } | rofi -dmenu -i -p "Background" -show-icons -theme "$HOME/.config/rofi/wallpaper.rasi" -theme-str 'entry { placeholder: "Search backgrounds"; }')
         [ -z "$choice" ] && exit 0
-        if [ "$choice" = "$WEB_ENTRY" ]; then
-            xdg-open "$ONLINE" >/dev/null 2>&1 &
-            notify-send -i preferences-desktop-wallpaper "Background" \
-                "Save a picture you like into Pictures/Wallpapers – then it shows up under Win + W."
-            exit 0
-        fi
+        if [ "$choice" = "$WEB_ENTRY" ]; then online; exit 0; fi
         apply "$WALLDIR/$choice" ;;
     *)
         apply "$(realpath "$1")" ;;

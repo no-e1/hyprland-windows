@@ -24,6 +24,8 @@ done
 mkdir -p "$HOME/.local/bin" "$HOME/.local/share/applications"
 ln -sf "$REPO/hypr/winshell/winterm.py" "$HOME/.local/bin/winterm"
 ln -sf "$REPO/applications/winterm.desktop" "$HOME/.local/share/applications/winterm.desktop"
+ln -sf "$REPO/hypr/scripts/settings.sh" "$HOME/.local/bin/winshell-settings"                     # the Settings app (Win + I)
+ln -sf "$REPO/applications/io.github.noe1.winshell.desktop" "$HOME/.local/share/applications/io.github.noe1.winshell.desktop"
 ln -sf "$REPO/applications/spotify.desktop" "$HOME/.local/share/applications/spotify.desktop"   # sharp on Wayland
 ln -sf "$REPO/hypr/scripts/steam.sh" "$HOME/.local/bin/steam"                                  # Steam sharp at 200 %
 ln -sf "$REPO/applications/steam.desktop" "$HOME/.local/share/applications/steam.desktop"

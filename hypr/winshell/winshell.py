@@ -91,7 +91,7 @@ def child_env():
 
 
 def spawn(cmd):
-    subprocess.Popen(cmd, shell=True, start_new_session=True, env=child_env(),
+    subprocess.Popen(cmd, shell=isinstance(cmd, str), start_new_session=True, env=child_env(),
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
@@ -470,25 +470,33 @@ def layer_window(app, namespace, layer, anchors=(), margins=None,
     return w
 
 
-def dialog_titlebar(win, title):
-    """The title bar of winshell's settings dialogs, looking like the others
-    (hyprbars: 32 px, 46 px wide caption buttons, close turns red) – but
-    like a fixed-size Windows dialog only – and X, no maximize. Hyprland
-    gives these windows no hyprbars bar (hyprland.lua); dragging this one
-    moves the window without snapping it to an edge or maximizing it."""
+def settings_titlebar(win, title, back, menu):
+    """The Settings window's own title bar, like Windows 11's: back arrow,
+    (in a narrow window) the menu button, a small title, – □ X. Hyprland
+    gives the window no hyprbars bar (hyprland.lua OWN_TITLEBAR)."""
     row = Gtk.Box()
     row.add_css_class("dlg-bar")
+    win.back_btn = button(icon("win11-back", 14), "dlg-back", on_click=back)
+    win.menu_btn = button(icon("win11-menu", 14), "dlg-back", on_click=menu)
+    for b in (win.back_btn, win.menu_btn):
+        b.set_focusable(False)
+        b.set_valign(Gtk.Align.CENTER)
+        row.append(b)
     t = label(title, "dlg-title")
     t.set_hexpand(True)
     row.append(t)
-    for glyph, cls, act in (("\ueaba", "dlg-min", win.minimize),
+    # the same Windows-style maximize as the other title bars' □
+    grow = lambda: spawn([f"{SCRIPTS}/winctl.sh", "maximize"])
+    for glyph, cls, act in (("\ueaba", "dlg-min", win.minimize), ("\ueab9", "dlg-max", grow),
                             ("\ueab8", "dlg-close", win.close)):
-        b = Gtk.Button(label=glyph)
+        b = Gtk.Button(label=glyph, valign=Gtk.Align.START)
         b.add_css_class("dlg-btn")
         b.add_css_class(cls)
         b.set_focusable(False)
         b.connect("clicked", lambda *_, f=act: f())
         row.append(b)
+        if cls == "dlg-max":
+            win.max_btn = b
     handle = Gtk.WindowHandle()             # drag it to move the window
     handle.set_child(row)
     win.set_titlebar(handle)
@@ -2252,7 +2260,7 @@ class QuickSettings:
         return foot
 
     # ── sub pages ──
-    def page(self, title, on_switch, more_text, more_cmd, on_rescan=None):
+    def page(self, title, on_switch, more_text, more_page, on_rescan=None):
         page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         page.add_css_class("qs-page")
         head = Gtk.Box(spacing=8)
@@ -2292,25 +2300,25 @@ class QuickSettings:
         page.append(scroll)
 
         foot = Gtk.Box()
-        foot.append(button(more_text, "link-btn", on_click=lambda: (self.hide(), spawn(more_cmd))))
+        foot.append(button(more_text, "link-btn", on_click=lambda: (self.hide(), self.shell.settings_window.show_app(more_page))))
         page.append(foot)
         return page, sw, lst
 
     def build_wifi(self):
         page, self.wifi_switch, self.wifi_list = self.page(
-            "Wi-Fi", self.set_wifi, "More Wi-Fi settings", "nm-connection-editor",
+            "Wi-Fi", self.set_wifi, "More Wi-Fi settings", "wifi",
             on_rescan=self.on_wifi_rescan)
         return page
 
     def build_bt(self):
         page, self.bt_switch, self.bt_list = self.page(
-            "Bluetooth", self.set_bt, "More Bluetooth settings", "blueman-manager",
+            "Bluetooth", self.set_bt, "More Bluetooth settings", "bluetooth",
             on_rescan=self.search_bt)
         return page
 
     def build_sound(self):
         page, _sw, self.sound_list = self.page(
-            "Sound output", None, "More volume settings", "pavucontrol")
+            "Sound output", None, "More volume settings", "sound")
         return page
 
     @staticmethod
@@ -2344,9 +2352,6 @@ class QuickSettings:
         self.stack.set_transition_type(Gtk.StackTransitionType.SLIDE_LEFT_RIGHT)
         if not self.visible:
             spawn("pkill -x rofi")          # only one flyout at a time, like Windows
-            st = getattr(self.shell, "settings", None)
-            if st and st.visible:
-                st.hide()
             if self.shell.start.visible:
                 self.shell.start.hide()
             if self.shell.calendar.visible:
@@ -2414,9 +2419,6 @@ class QuickSettings:
 
     def catcher_for(self, who):
         """Show the click catcher for another flyout (start menu), or hide it."""
-        st = getattr(self.shell, "settings", None)
-        if who and who != "settings" and st and st.visible:
-            st.hide()                       # one flyout at a time, like Windows
         tb = getattr(self.shell, "taskbar", None)
         if who and who != "tray" and tb:
             tb.close_overflow()
@@ -2458,8 +2460,6 @@ class QuickSettings:
             self.shell.taskbar.close_overflow()
         elif self.backdrop_for == "clipboard":
             self.shell.clip.hide()
-        elif self.backdrop_for == "settings":
-            self.shell.settings.hide()
         else:
             self.hide()
 
@@ -6619,178 +6619,6 @@ class ClipboardPanel:
         self.list.set_can_target(True)
 
 
-class SettingsMenu:
-    """Win + I: the settings, like a Windows 11 flyout in the middle of the
-    screen – a search field, then one row per setting (icon, name, what it
-    is about). Arrow keys or the mouse pick one, Enter or a click opens it;
-    the wheel doesn't move the selection. A click outside, Escape or opening
-    another flyout (start menu, …) closes it."""
-    SCRIPTS = os.path.expanduser("~/.config/hypr/scripts")
-
-    def __init__(self, app, shell):
-        self.shell = shell
-        self.visible = False
-        self.rows = []
-        self.sel = 0
-        self.win = layer_window(app, "winshell-settings", LS.Layer.OVERLAY,
-                                keyboard=LS.KeyboardMode.EXCLUSIVE)
-        panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        panel.add_css_class("settings-menu")
-        panel.add_css_class("flyout")
-        self.panel = panel
-        panel.append(label("Settings", "sm-title"))
-        self.search = Gtk.SearchEntry(placeholder_text="Find a setting")
-        self.search.set_hexpand(True)
-        if hasattr(self.search.props, "search_delay"):
-            self.search.props.search_delay = 0
-        self.search.connect("search-changed", lambda *_: self.filter())
-        self.search.connect("activate", lambda *_: self.open_selected())
-        bar = search_box(self.search, "sm-search")
-        panel.append(bar)
-        self.list = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-        self.list.add_css_class("sm-list")
-        panel.append(self.list)
-        self.empty = label("No settings found", "sm-empty", xalign=0.5)
-        panel.append(self.empty)
-        self.win.set_child(panel)
-        keys = Gtk.EventControllerKey(propagation_phase=Gtk.PropagationPhase.CAPTURE)
-        keys.connect("key-pressed", self.on_key)
-        self.win.add_controller(keys)
-
-    def items(self):
-        has = lambda cmd: shutil_which(cmd) is not None
-        sh = self.shell
-        out = [
-            ("win11-wifi-4", "Wi-Fi", "Networks nearby, connect", lambda: sh.qs.show("wifi")),
-            ("win11-bluetooth", "Bluetooth", "Pair and manage devices", lambda: spawn("blueman-manager")),
-            ("win11-speaker", "Sound", "Volume, output and input devices", lambda: spawn("pavucontrol")),
-            ("win11-monitor", "Displays", "Arrangement, scale, main display", lambda: sh.display_settings.show()),
-            ("win11-mouse", "Mouse", "Pointer speed, scrolling, buttons", lambda: sh.mouse_settings.show()),
-            ("win11-taskbar", "Taskbar", "Alignment, clock, seconds, 12 or 24-hour time",
-             lambda: sh.taskbar_settings.show()),
-            ("win11-background", "Background", "Wallpaper", lambda: spawn(f"'{self.SCRIPTS}/wallpaper.sh' pick")),
-        ]
-        if has("nwg-look"):
-            out.append(("win11-palette", "Appearance", "Colors, fonts, themes", lambda: spawn("nwg-look")))
-        out += [
-            ("win11-ethernet", "Network connections", "Ethernet, VPN, advanced settings",
-             lambda: spawn("nm-connection-editor")),
-            ("win11-activity", "Task Manager", "Running apps and performance",
-             lambda: spawn(TASK_MANAGER)),
-            ("win11-code", "Edit Hyprland config", "hyprland.lua in your editor",
-             lambda: spawn("xdg-open ~/.config/hypr/hyprland.lua")),
-        ]
-        return out
-
-    def build(self):
-        clear(self.list)
-        self.rows = []
-        for ic, title, sub, fn in self.items():
-            row = Gtk.Box(spacing=0)
-            row.add_css_class("sm-row")
-            pill = Gtk.Box(valign=Gtk.Align.CENTER)       # Windows 11's blue mark of the selected row
-            pill.add_css_class("sm-pill")
-            row.append(pill)
-            img = icon(ic, 20)
-            img.add_css_class("sm-icon")
-            img.set_valign(Gtk.Align.CENTER)
-            row.append(img)
-            text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER)
-            text.set_hexpand(True)
-            text.append(label(title, "sm-name"))
-            text.append(label(sub, "sm-sub"))
-            row.append(text)
-            chev = icon("win11-chevron-right", 12)
-            chev.add_css_class("sm-chevron")
-            chev.set_valign(Gtk.Align.CENTER)
-            row.append(chev)
-            row.fn, row.words = fn, f"{title} {sub}".lower()
-            click = Gtk.GestureClick()
-            click.connect("released", lambda *_a, r=row: self.open(r))
-            row.add_controller(click)
-            motion = Gtk.EventControllerMotion()
-            motion.connect("enter", lambda *_a, r=row: self.select(r))
-            row.add_controller(motion)
-            self.list.append(row)
-            self.rows.append(row)
-        self.filter()
-
-    def visible_rows(self):
-        return [r for r in self.rows if r.get_visible()]
-
-    def filter(self):
-        terms = self.search.get_text().lower().split()
-        for r in self.rows:
-            r.set_visible(all(t in r.words for t in terms))
-        shown = self.visible_rows()
-        self.empty.set_visible(not shown)
-        self.sel = 0
-        self.mark()
-
-    def select(self, row):
-        shown = self.visible_rows()
-        if row in shown:
-            self.sel = shown.index(row)
-            self.mark()
-
-    def mark(self):
-        shown = self.visible_rows()
-        for i, r in enumerate(shown):
-            (r.add_css_class if i == self.sel else r.remove_css_class)("selected")
-        for r in self.rows:
-            if r not in shown:
-                r.remove_css_class("selected")
-
-    def on_key(self, _c, keyval, _code, _state):
-        shown = self.visible_rows()
-        if keyval == Gdk.KEY_Escape:
-            self.hide()
-            return True
-        if keyval in (Gdk.KEY_Down, Gdk.KEY_Up) and shown:
-            step = 1 if keyval == Gdk.KEY_Down else -1
-            self.sel = (self.sel + step) % len(shown)     # past the last: back to the first (and up)
-            self.mark()
-            return True
-        if keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):
-            self.open_selected()
-            return True
-        return False
-
-    def open_selected(self):
-        shown = self.visible_rows()
-        if shown:
-            self.open(shown[min(self.sel, len(shown) - 1)])
-
-    def open(self, row):
-        self.hide()
-        GLib.timeout_add(60, lambda: (row.fn(), False)[1])     # once the keyboard is given back
-
-    def toggle(self):
-        self.hide() if self.visible else self.show()
-
-    def show(self):
-        for other in (self.shell.start, self.shell.calendar, self.shell.qs, self.shell.clip):
-            if getattr(other, "visible", False):
-                other.hide()
-        spawn("pkill -x rofi")
-        self.search.set_text("")
-        self.build()
-        self.visible = True
-        self.shell.qs.catcher_for("settings")
-        slide_in(self.panel)
-        LS.set_keyboard_mode(self.win, LS.KeyboardMode.EXCLUSIVE)
-        self.win.present()
-        self.search.grab_focus()
-
-    def hide(self):
-        if not self.visible:
-            return
-        self.visible = False
-        LS.set_keyboard_mode(self.win, LS.KeyboardMode.NONE)
-        slide_out(self.panel, self.win)     # glides down a little while fading (.flyout.leaving)
-        self.shell.qs.catcher_for(None)
-
-
 # ── Taskbar (replaces Waybar) ───────────────────────────────────────────────
 TASKBAR_CONFIG = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")),
                               "winshell", "taskbar.json")
@@ -6845,8 +6673,1035 @@ class AppIndex:
             return None
 
 
+# ── the Settings window (Display, Mouse, Taskbar) ──────────────────────────
+class Combo(Gtk.Button):
+    """A drop-down like Windows 11's: the list opens over the button with the
+    chosen entry right on top of it, a blue mark at its left. picked(index)
+    is called only when you choose something, not for set_selected()."""
+
+    def __init__(self, options=(), selected=0, picked=None):
+        super().__init__(valign=Gtk.Align.CENTER, hexpand=False)       # (else its text makes it wide)
+        self.add_css_class("st-combo")
+        self.options, self.selected, self.picked = list(options), selected, picked
+        row = Gtk.Box(spacing=12)
+        self.text = label("", "st-combo-text")
+        self.text.set_hexpand(True)
+        row.append(self.text)
+        row.append(icon("win11-chevron-down", 12))
+        self.set_child(row)
+        self.connect("clicked", lambda *_: self.open())
+        self.update()
+
+    def update(self):
+        self.text.set_text(self.options[self.selected] if self.selected < len(self.options) else "")
+
+    def set_options(self, options):
+        self.options = list(options)
+        self.selected = min(self.selected, max(0, len(self.options) - 1))
+        self.update()
+
+    def set_selected(self, i):
+        self.selected = i
+        self.update()
+
+    ROW, PAD, MAX = 36, 4, 10           # px: style.css .st-option, .st-list; rows before it scrolls
+
+    def open(self):
+        pop = Gtk.Popover(has_arrow=False, position=Gtk.PositionType.BOTTOM)
+        pop.add_css_class("st-list")
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        rows = []
+        for i, text in enumerate(self.options):
+            row = Gtk.Box()
+            pill = Gtk.Box(valign=Gtk.Align.CENTER)
+            pill.add_css_class("st-pill")
+            row.append(pill)
+            row.append(label(text, ellipsize=False))
+            b = button(row, "st-option")
+            if i == self.selected:
+                b.add_css_class("selected")
+            b.connect("clicked", lambda _b, i=i: (pop.popdown(), self.choose(i)))
+            box.append(b)
+            rows.append(b)
+        child = box
+        if len(rows) > self.MAX:
+            child = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER,
+                                       min_content_height=self.MAX * self.ROW)
+            child.set_child(box)
+        _ok, size = self.compute_bounds(self)       # with padding and border (get_width() is without)
+        child.set_size_request(int(size.get_width()) - 2 * self.PAD - 2, -1)
+        pop.set_child(child)
+        pop.set_parent(self)
+        at = self.selected if len(rows) <= self.MAX else 0
+        h = int(size.get_height())
+        pop.set_offset(0, -(h + self.ROW) // 2 - self.PAD - 1 - at * self.ROW)
+        pop.connect("closed", lambda p: GLib.idle_add(lambda: p.unparent() and False))
+        pop.popup()
+        if rows:
+            rows[self.selected].grab_focus()
+
+    def choose(self, i):
+        if i != self.selected:
+            self.set_selected(i)
+            if self.picked:
+                self.picked(i)
+
+
+class Clamp(Gtk.Widget):
+    """Its child as wide as there is room, but at most `width`, centered –
+    the Settings pages in a big window, like Windows."""
+
+    def __init__(self, child, width):
+        super().__init__(hexpand=True)
+        self.child, self.width = child, width
+        child.set_parent(self)
+
+    def do_get_request_mode(self):
+        return Gtk.SizeRequestMode.HEIGHT_FOR_WIDTH
+
+    def do_measure(self, orientation, for_size):
+        if orientation == Gtk.Orientation.VERTICAL and for_size > self.width:
+            for_size = self.width
+        mn, nat, _a, _b = self.child.measure(orientation, for_size)
+        return mn, nat, -1, -1
+
+    def do_size_allocate(self, width, height, _baseline):
+        w = min(width, self.width)
+        at = Gsk.Transform.new().translate(Graphene.Point().init((width - w) // 2, 0))
+        self.child.allocate(w, height, -1, at)
+
+    def release(self):
+        self.child.unparent()
+
+
+class SettingsPage:
+    """One page of the Settings window, made of Windows 11's cards."""
+    NAME = ""
+    parent = None                       # its category (CategoryPage): "Personalization › Taskbar"
+    WATCH = 0                           # s: how often a page with live state reads it (0: never)
+
+    def __init__(self, app, shell):
+        self.app, self.shell = app, shell
+        self.switches = []
+        self.syncing = False
+        self.gen = 0                    # counts up when the page is left: old answers don't count
+
+    @property
+    def win(self):
+        """The window while it shows this page, else None."""
+        sw = self.shell.settings_window
+        return sw.win if sw.page is self else None
+
+    def show(self):
+        self.shell.settings_window.open(self)
+
+    def open(self, box):
+        """Build the page and keep its live state fresh."""
+        self.switches = []
+        self.gen += 1
+        foot = self.build(box)
+        if self.WATCH:
+            self.sync()
+            self.poll()
+            gen = self.gen
+
+            def again():
+                if gen != self.gen or not self.win:
+                    return False
+                self.poll()
+                return True
+            GLib.timeout_add(int(self.WATCH * 1000), again)
+        return foot
+
+    def build(self, box):
+        """Fill the page. May return a widget that stays at the bottom."""
+
+    def close(self):
+        self.gen += 1
+        self.left()
+
+    def left(self):
+        """Another page is opened or the window closed."""
+
+    # ── live state: Wi-Fi, Bluetooth … as the quick settings know it ──
+    @property
+    def state(self):
+        return self.shell.qs.state
+
+    def poll(self):
+        qs, gen, started = self.shell.qs, self.gen, time.monotonic()
+
+        def done(st):
+            qs.apply_state(st, started)
+            if gen == self.gen:
+                self.sync()
+        bg(qs.read_state, done)
+
+    refresh = poll                      # (the name the quick settings' rows use)
+
+    def sync(self):
+        self.syncing = True
+        for key, sw, text in self.switches:
+            on = bool(self.state.get(key))
+            if sw.get_active() != on:
+                sw.set_active(on)
+            sw.set_state(on)
+            text.set_text("On" if on else "Off")
+        self.syncing = False
+        self.synced()
+
+    def synced(self):
+        """The state was read (again)."""
+
+    def state_switch(self, key, act):
+        """Windows' "On (—●)" for something the quick settings switch."""
+        row = Gtk.Box(spacing=12)
+        text = label("", "st-onoff", xalign=1.0)
+        row.append(text)
+        sw = Gtk.Switch(valign=Gtk.Align.CENTER)
+        sw.connect("state-set", lambda *_: True)        # its colour is set by sync()
+
+        def clicked(s, _p):
+            if not self.syncing:
+                act(s.get_active())
+                self.sync()
+        sw.connect("notify::active", clicked)
+        row.append(sw)
+        self.switches.append((key, sw, text))
+        return row
+
+    @staticmethod
+    def slider_control(value, lo, hi, moved):
+        """Value and slider for a card; moved(value) while you drag it."""
+        row = Gtk.Box(spacing=12)
+        val = label(str(value), "st-value", xalign=1.0)
+        val.set_width_chars(3)
+        row.append(val)
+        sc = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, lo, hi, 1)
+        sc.set_size_request(200, -1)
+        sc.set_draw_value(False)
+        sc.set_round_digits(0)
+        sc.set_value(value)
+        # the mouse wheel / touchpad doesn't move it: scrolling over the window
+        # changed the speeds while you scrolled (the scroll speed itself too)
+        # and it jumped around; drag or click it instead. The page scrolls.
+        wheel = Gtk.EventControllerScroll(flags=Gtk.EventControllerScrollFlags.BOTH_AXES,
+                                          propagation_phase=Gtk.PropagationPhase.CAPTURE)
+
+        def scrolled(_c, _dx, dy):
+            page = sc.get_ancestor(Gtk.ScrolledWindow)
+            if page:
+                adj = page.get_vadjustment()
+                adj.set_value(adj.get_value() + dy * 40)
+            return True
+        wheel.connect("scroll", scrolled)
+        sc.add_controller(wheel)
+        row.quiet = False
+
+        def changed(s):
+            v = int(round(s.get_value()))
+            val.set_text(str(v))
+            if not row.quiet:
+                row.moved_at = time.monotonic()
+                moved(v)
+        sc.connect("value-changed", changed)
+        row.moved_at = 0
+
+        def show(v):
+            """From outside – unless you are moving it right now."""
+            if time.monotonic() - row.moved_at > 1.5 and round(sc.get_value()) != v:
+                row.quiet = True
+                sc.set_value(v)
+                row.quiet = False
+        row.show_value = show
+        row.append(sc)
+        return row
+
+    @classmethod
+    def link(cls, box, ic, title, sub, fn, external=False):
+        """A card that opens another page, or (external) a program."""
+        row = Gtk.Box()
+        img = icon(ic, 20)
+        img.add_css_class("st-icon")
+        row.append(img)
+        row.append(cls.texts(title, sub))
+        end = icon("win11-open" if external else "win11-chevron-right", 14 if external else 12)
+        end.add_css_class("st-chevron")
+        row.append(end)
+        b = button(row, "st-card", "st-link", on_click=fn)
+        box.append(b)
+        return b
+
+    # ── building blocks ──
+    @staticmethod
+    def texts(title, sub=None):
+        t = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER, hexpand=True)
+        t.append(label(title, "st-name"))
+        if sub:
+            t.append(label(sub, "st-sub"))
+        return t
+
+    @classmethod
+    def card(cls, box, ic, title, sub=None, control=None):
+        row = Gtk.Box()
+        row.add_css_class("st-card")
+        img = icon(ic, 20)
+        img.add_css_class("st-icon")
+        row.append(img)
+        row.append(cls.texts(title, sub))
+        if control:
+            control.set_valign(Gtk.Align.CENTER)
+            row.append(control)
+        box.append(row)
+        return row
+
+    @classmethod
+    def group(cls, box, ic, title, sub=None):
+        """A card that folds open (it is open at first); returns the box for
+        its rows (see row, check)."""
+        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        outer.add_css_class("st-group")
+        chev = icon("win11-chevron-up", 12)
+        chev.add_css_class("st-chevron")
+        head = Gtk.Box()
+        img = icon(ic, 20)
+        img.add_css_class("st-icon")
+        head.append(img)
+        head.append(cls.texts(title, sub))
+        head.append(chev)
+        rows = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        rev = Gtk.Revealer(transition_type=Gtk.RevealerTransitionType.SLIDE_DOWN, transition_duration=200,
+                           reveal_child=True)
+        rev.set_child(rows)
+
+        def fold():
+            on = not rev.get_reveal_child()
+            rev.set_reveal_child(on)
+            (chev.remove_css_class if on else chev.add_css_class)("folded")
+        outer.append(button(head, "st-head", on_click=fold))
+        outer.append(rev)
+        box.append(outer)
+        return rows
+
+    @staticmethod
+    def row(rows, title, control):
+        line = Gtk.Box()
+        line.add_css_class("st-row")
+        t = label(title, "st-name")
+        t.set_hexpand(True)
+        line.append(t)
+        control.set_valign(Gtk.Align.CENTER)
+        line.append(control)
+        rows.append(line)
+
+    @staticmethod
+    def check(rows, title, on, toggled):
+        line = Gtk.Box()
+        line.add_css_class("st-row")
+        chk = Gtk.CheckButton(active=on, hexpand=True)
+        chk.set_child(label(title))             # (its own label would keep the window wide)
+        chk.add_css_class("st-check")
+        chk.connect("toggled", lambda c: toggled(c.get_active()))
+        line.append(chk)
+        rows.append(line)
+        return chk
+
+    @staticmethod
+    def radios(rows, options, picked):
+        """One line per option (title, chosen?), one of them chosen."""
+        clear(rows)
+        first = None
+        for i, (title, on) in enumerate(options):
+            line = Gtk.Box()
+            line.add_css_class("st-row")
+            b = Gtk.CheckButton(hexpand=True, active=on)
+            b.set_child(label(title))
+            b.add_css_class("st-check")
+            if first:
+                b.set_group(first)
+            first = first or b
+            b.connect("toggled", lambda c, i=i: c.get_active() and picked(i))
+            line.append(b)
+            rows.append(line)
+
+
+class CategoryPage(SettingsPage):
+    """A category ("System"): one card per page in it, programs and switches."""
+
+    def __init__(self, app, shell, ic, name, items):
+        super().__init__(app, shell)
+        self.icon, self.NAME, self.items = ic, name, items
+        for it in items:
+            if isinstance(it[3], SettingsPage):
+                it[3].parent = self
+        if any(len(it) > 5 for it in items):
+            self.WATCH = 3
+
+    def build(self, box):
+        # (icon, name, what it is about, page or program, more search words[, switch: (state, action)])
+        for ic, name, sub, target, _words, *switch in self.items:
+            if switch:
+                self.card(box, ic, name, sub, self.state_switch(*switch[0]))
+            elif isinstance(target, SettingsPage):
+                self.link(box, ic, name, sub, target.show)
+            else:
+                self.link(box, ic, name, sub, target, external=True)
+
+
+class SettingsFrame(Gtk.Window):
+    """The window itself; tells SettingsWindow whenever its size changes."""
+
+    def do_size_allocate(self, width, height, baseline):
+        Gtk.Window.do_size_allocate(self, width, height, baseline)
+        GLib.idle_add(lambda: self.resized() and False)
+
+
+class SettingsWindow:
+    """The Settings app (Win + I, start menu), like Windows 11's: on the left
+    you, a search field and the categories, on the right the page. Any size:
+    in a big window the page stays readable (Clamp), in a narrow one the left
+    side folds away behind the menu button."""
+    W, H = 1000, 690
+    MIN_W, MIN_H = 460, 420
+    NARROW = 780                        # px: narrower than this, the left side folds away
+    PAGE = 1000                         # px: pages don't get wider
+
+    def __init__(self, app, shell):
+        self.app, self.shell = app, shell
+        self.win = self.page = None
+        self.history = []
+        self.size = (self.W, self.H)
+        self.cats = None
+        self.clamps = []
+
+    @property
+    def categories(self):
+        if self.cats:
+            return self.cats
+        sh, qs = self.shell, self.shell.qs
+        flip = lambda key, toggle: (key, lambda on: on != bool(qs.state.get(key)) and toggle())
+        self.wifi, self.bluetooth = WifiPage(self.app, sh), BluetoothPage(self.app, sh)
+        self.sound, self.background = SoundPage(self.app, sh), BackgroundPage(self.app, sh)
+        personal = [
+            ("win11-background", "Background", "Wallpaper", self.background, "picture photo desktop"),
+            ("win11-taskbar", "Taskbar", "Alignment, show desktop, clock", sh.taskbar_settings,
+             "left center seconds time format 24-hour 12-hour")]
+        if shutil_which("nwg-look"):
+            personal.append(("win11-palette", "Appearance", "Colors, fonts, themes",
+                             lambda: spawn("nwg-look"), "gtk icons"))
+        self.cats = [CategoryPage(self.app, sh, *c) for c in (
+            ("win11-nav-system", "System", [
+                ("win11-monitor", "Display", "Arrangement, scale, refresh rate, main display", sh.display_settings,
+                 "displays monitor screen resolution hz identify"),
+                ("win11-speaker", "Sound", "Volume, output and input devices", self.sound,
+                 "speaker headphones microphone audio"),
+                ("win11-dnd", "Do not disturb", "Notifications go straight to the notification center", None,
+                 "notifications quiet focus", flip("dnd", qs.toggle_dnd)),
+                ("win11-activity", "Task Manager", "Running apps and performance",
+                 lambda: spawn(TASK_MANAGER), "processes cpu memory"),
+                ("win11-code", "Hyprland config", "hyprland.lua in your editor",
+                 lambda: spawn("xdg-open ~/.config/hypr/hyprland.lua"), "advanced developers edit")]),
+            ("win11-nav-devices", "Bluetooth & devices", [
+                ("win11-bluetooth", "Bluetooth", "Pair and manage devices", self.bluetooth,
+                 "headphones keyboard wireless pair"),
+                ("win11-mouse", "Mouse", "Pointer speed, scrolling, buttons, touchpad", sh.mouse_settings,
+                 "cursor lines primary button")]),
+            ("win11-nav-network", "Network & internet", [
+                ("win11-wifi-4", "Wi-Fi", "Networks nearby, connect", self.wifi, "wlan wireless internet"),
+                ("win11-airplane", "Airplane mode", "Turn off Wi-Fi and Bluetooth", None, "flight radio",
+                 flip("airplane", qs.toggle_airplane)),
+                ("win11-ethernet", "Network connections", "Ethernet, VPN, advanced settings",
+                 lambda: spawn("nm-connection-editor"), "lan ip dns proxy")]),
+            ("win11-nav-personalization", "Personalization", personal))]
+        return self.cats
+
+    def show_app(self, name=None):
+        """Win + I, the start menu, or a certain page by its name."""
+        sh = self.shell
+        for other in (sh.start, sh.calendar, sh.qs, sh.clip):
+            if getattr(other, "visible", False):
+                other.hide()
+        cats = self.categories
+        page = {"wifi": self.wifi, "bluetooth": self.bluetooth, "sound": self.sound, "mouse": sh.mouse_settings,
+                "background": self.background, "displays": sh.display_settings,
+                "taskbar": sh.taskbar_settings}.get(name)
+        was_open = self.win is not None
+        self.open(page or self.page or cats[0])
+        if was_open:                        # minimized or behind others: to the front, like the taskbar does
+            c = next((c for c in hypr_json("clients") or [] if c.get("class") == self.app.get_application_id()), None)
+            if c:
+                sh.switcher.focus(c["address"], c["class"], tries=4)
+
+    def hide(self):
+        if self.win:
+            self.win.close()
+
+    def open(self, page, back=False):
+        cats = self.categories
+        if not self.win:
+            self.create(cats)
+        self.float_side(False)
+        if self.page is not page:
+            if self.page:
+                self.page.close()
+                if not back:
+                    self.history.append(self.page)
+            self.page = page
+            self.fill()
+            self.body.grab_focus()          # (GTK would put it into the search field)
+        self.win.present()
+
+    def back(self):
+        if self.history:
+            self.open(self.history.pop(), back=True)
+
+    def create(self, cats):
+        win = SettingsFrame(application=self.app, title="Settings")
+        win.resized = self.resized
+        settings_titlebar(win, "Settings", self.back, lambda: self.float_side(not self.side.get_visible()))
+        win.set_default_size(*self.size)
+        win.set_size_request(self.MIN_W, self.MIN_H)
+        win.add_css_class("settings-window")
+        side = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=False)     # as wide on every page
+        side.add_css_class("st-side")
+        me = Gtk.Box(spacing=14)
+        me.add_css_class("st-me")
+        me.append(avatar(60))
+        who = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER, spacing=1)
+        who.append(label(display_name(), "st-user"))
+        who.append(label("Local account", "st-sub"))
+        me.append(who)
+        side.append(me)
+        field = Gtk.Box()
+        field.add_css_class("st-search")
+        self.search = Gtk.Text(placeholder_text="Find a setting", hexpand=True)
+        self.search.connect("changed", lambda *_: self.filter())
+        self.search.connect("activate", lambda *_: self.open_found())
+        field.append(self.search)
+        field.append(icon("win11-find", 16))
+        side.append(field)
+        self.nav = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        for cat in cats:
+            b = self.nav_row(cat.icon, cat.NAME, None, cat.show)
+            b.page = cat
+            self.nav.append(b)
+        side.append(self.nav)
+        self.found = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, visible=False)
+        side.append(self.found)
+        self.side = side
+        self.main = Gtk.Box()
+        self.main.append(side)
+        self.body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=True)
+        self.body.set_focusable(True)
+        self.body.add_css_class("st-body")
+        self.main.append(self.body)
+        self.over = Gtk.Overlay(child=self.main)
+        self.narrow = False
+        win.menu_btn.set_visible(False)
+        outside = Gtk.GestureClick(propagation_phase=Gtk.PropagationPhase.CAPTURE)
+        outside.connect("pressed", lambda *_: self.float_side(False))
+        self.body.add_controller(outside)
+        win.set_child(self.over)
+        keys = Gtk.EventControllerKey(propagation_phase=Gtk.PropagationPhase.CAPTURE)
+        keys.connect("key-pressed", self.on_key)
+        win.add_controller(keys)
+        win.connect("close-request", self.closed)
+        self.maximized = None
+        self.win = win
+
+    @staticmethod
+    def nav_row(ic, name, sub, fn):
+        row = Gtk.Box()
+        pill = Gtk.Box(valign=Gtk.Align.CENTER)
+        pill.add_css_class("st-pill")
+        row.append(pill)
+        row.append(icon(ic, 18))
+        text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER)
+        text.add_css_class("st-nav-name")
+        text.append(label(name, "st-name"))
+        if sub:
+            text.append(label(sub, "st-sub"))
+        row.append(text)
+        return button(row, "st-nav", on_click=fn)
+
+    # ── size ──
+    def resized(self):
+        """After every new size: □ or restore, left side there or folded."""
+        win = self.win
+        if not win:
+            return
+        w, h = win.get_width(), win.get_height()
+        # Hyprland tells every window "maximized" – whether it really is: as
+        # wide as its screen (like winterm)
+        surf = win.get_surface()
+        mon = surf and Gdk.Display.get_default().get_monitor_at_surface(surf)
+        full = bool(mon) and w >= mon.get_geometry().width - 4
+        if full != self.maximized:
+            self.maximized = full
+            win.max_btn.set_label("\ueabb" if full else "\ueab9")
+            win.max_btn.set_tooltip_text("Restore Down" if full else "Maximize")
+        if not full and w >= self.MIN_W and h >= self.MIN_H:
+            self.size = (w, h)              # the next time it opens like this again
+        if (w < self.NARROW) != self.narrow:
+            self.narrow = w < self.NARROW
+            self.win.menu_btn.set_visible(self.narrow)
+            if self.narrow:
+                self.main.remove(self.side)
+                self.side.set_halign(Gtk.Align.START)
+                self.side.add_css_class("floating")
+                self.side.set_visible(False)
+                self.over.add_overlay(self.side)
+            else:
+                self.over.remove_overlay(self.side)
+                self.side.set_halign(Gtk.Align.FILL)
+                self.side.remove_css_class("floating")
+                self.side.set_visible(True)
+                self.main.prepend(self.side)
+
+    def float_side(self, on):
+        if self.win and self.narrow:
+            self.side.set_visible(on)
+            if on:
+                self.search.grab_focus()
+
+    # ── page ──
+    def release(self):
+        clamps, self.clamps = self.clamps, []
+        for c in clamps:
+            c.release()
+
+    def clamp(self, child):
+        c = Clamp(child, self.PAGE)
+        self.clamps.append(c)
+        return c
+
+    def fill(self):
+        """(Re)build the page that is shown."""
+        page = self.page
+        clear(self.body)
+        self.release()
+        cat = page.parent or page
+        for b in QuickSettings.iter_children(self.nav):
+            (b.add_css_class if b.page is cat else b.remove_css_class)("selected")
+        self.win.back_btn.set_sensitive(bool(self.history))
+        head = Gtk.Box(spacing=12)
+        head.add_css_class("st-title")
+        if page.parent:
+            up = button(label(cat.NAME, "st-parent"), "st-up", on_click=cat.show)
+            head.append(up)
+            arrow = icon("win11-chevron-right", 14)
+            arrow.add_css_class("st-crumb")
+            head.append(arrow)
+        head.append(label(page.NAME))
+        self.body.append(self.clamp(head))
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        box.add_css_class("st-page")
+        box.add_css_class("appear")             # glides up a little, like Windows
+        scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=True)
+        scroll.set_child(self.clamp(box))
+        self.body.append(scroll)
+        foot = page.open(box)
+        if foot:
+            foot.add_css_class("st-foot")
+            self.body.append(self.clamp(foot))
+
+    # ── search: every page, program and switch ──
+    def filter(self):
+        terms = self.search.get_text().lower().split()
+        self.nav.set_visible(not terms)
+        self.found.set_visible(bool(terms))
+        clear(self.found)
+        if not terms:
+            return
+        for cat in self.categories:
+            for ic, name, sub, target, words, *_switch in cat.items:
+                if all(t in f"{name} {sub} {words} {cat.NAME}".lower() for t in terms):
+                    go = target.show if isinstance(target, SettingsPage) else target or cat.show
+                    self.found.append(self.nav_row(ic, name, cat.NAME, lambda go=go: self.go(go)))
+        if not self.found.get_first_child():
+            self.found.append(label("No results", "st-sub", "st-none"))
+
+    def go(self, fn):
+        self.search.set_text("")
+        fn()
+
+    def open_found(self):
+        first = self.found.get_first_child()
+        if isinstance(first, Gtk.Button):
+            first.emit("clicked")
+
+    def on_key(self, _c, keyval, _code, state):
+        ctrl, alt = state & Gdk.ModifierType.CONTROL_MASK, state & Gdk.ModifierType.ALT_MASK
+        if (alt and keyval == Gdk.KEY_Left) or keyval == Gdk.KEY_Back:
+            self.back()
+        elif ctrl and keyval in (Gdk.KEY_f, Gdk.KEY_e):
+            self.float_side(True)
+            self.search.grab_focus()
+        elif keyval == Gdk.KEY_Escape and self.search.get_text():
+            self.search.set_text("")
+        else:
+            return False
+        return True
+
+    def closed(self, *_):
+        page, self.page = self.page, None
+        self.win, self.history = None, []
+        if page:
+            page.close()
+        clear(self.body)
+        self.release()
+        return False
+
+
+# ── Wi-Fi, Bluetooth, Sound, Background ─────────────────────────────────────
+class WifiPage(SettingsPage):
+    """The networks nearby; its rows are the quick settings' ones."""
+    NAME = "Wi-Fi"
+    WATCH = 3
+    wifi_row = QuickSettings.wifi_row
+    live_speed = QuickSettings.live_speed
+    iter_children = staticmethod(QuickSettings.iter_children)
+
+    def build(self, box):
+        self.card(box, "win11-wifi-4", "Wi-Fi", None, self.state_switch("wifi", self.shell.qs.set_wifi))
+        head = Gtk.Box()
+        head.add_css_class("st-section")
+        t = label("Available networks")
+        t.set_hexpand(True)
+        head.append(t)
+        self.again = button(icon("win11-refresh", 16), "dlg-back", tooltip="Search again",
+                            on_click=lambda: self.scan(True))
+        head.append(self.again)
+        box.append(head)
+        self.dots = ScanDots()
+        box.append(self.dots)
+        self.wifi_list = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.wifi_list.add_css_class("st-group")
+        self.wifi_list.add_css_class("st-nets")
+        self.wifi_list.seen = set()
+        box.append(self.wifi_list)
+        self.link(box, "win11-ethernet", "Advanced network settings", "Ethernet, VPN, saved networks",
+                  lambda: spawn("nm-connection-editor"), external=True)
+        self.was_on, self.shown, self.stuck, self.busy = None, None, False, False
+
+    def message(self, text):
+        clear(self.wifi_list)
+        self.shown = None
+        self.wifi_list.append(label(text, "empty-text", xalign=0.5))
+
+    def synced(self):
+        on = bool(self.state.get("wifi"))
+        stuck = on and self.shell.qs.wifi_stuck()
+        self.again.set_visible(on and not self.busy)
+        if on != self.was_on or stuck != self.stuck:
+            first, self.was_on, self.stuck = self.was_on is None, on, stuck
+            if not on:
+                self.message("Wi-Fi is turned off")
+            elif stuck:
+                self.message("Wi-Fi isn't responding")
+                fix = button("Repair", "accent-btn", on_click=self.shell.qs.repair_wifi)
+                fix.set_halign(Gtk.Align.CENTER)
+                self.wifi_list.append(fix)
+            else:
+                self.message("Looking for networks…")
+                self.scan(False)
+                GLib.timeout_add(100 if first else 2500, lambda g=self.gen: g == self.gen and self.scan(True) and False)
+        elif on and not stuck:
+            self.scan(False)
+
+    def scan(self, rescan):
+        """What the card knows now – or (rescan) a real search, some seconds."""
+        if rescan and (self.busy or not self.state.get("wifi")):
+            return
+        gen = self.gen
+        if rescan:
+            self.busy = True
+            self.dots.start(delay=0)
+            self.again.set_visible(False)
+
+        def done(nets):
+            if rescan:
+                self.busy = False
+            if gen == self.gen:
+                if rescan:
+                    self.dots.stop()
+                    self.again.set_visible(bool(self.state.get("wifi")))
+                self.show_wifi(nets)
+        bg(lambda: QuickSettings.scan_wifi(rescan), done)
+
+    def load_wifi(self, *_):
+        """(called by a row) connected / disconnected: build the list anew"""
+        self.shown = None
+        for row in self.iter_children(self.wifi_list):
+            row.remove_css_class("expanded")
+        self.scan(False)
+
+    def show_wifi(self, nets):
+        if not self.state.get("wifi") or self.stuck:
+            return
+        key = [(n["ssid"], n["active"], n["known"], min(4, 1 + n["signal"] // 25)) for n in nets]
+        if key == self.shown or any(r.has_css_class("expanded") for r in self.iter_children(self.wifi_list)):
+            return                      # nothing new, or you are in the middle of connecting
+        if not nets:
+            self.message("Looking for networks…" if self.busy else "No networks found")
+            return
+        self.shown = key
+        clear(self.wifi_list)
+        QuickSettings.add_rows(self.wifi_list, [(n["ssid"], self.wifi_row(n)) for n in nets])
+
+    def left(self):
+        self.busy = False
+
+
+class BluetoothPage(SettingsPage):
+    """Your devices and new ones nearby; rows and search are the quick
+    settings' ones."""
+    NAME = "Bluetooth"
+    WATCH = 3
+    BT_SEARCH = QuickSettings.BT_SEARCH
+    bt_row = QuickSettings.bt_row
+    search_bt = QuickSettings.search_bt
+    stop_bt_search = QuickSettings.stop_bt_search
+    iter_children = staticmethod(QuickSettings.iter_children)
+
+    def build(self, box):
+        self.card(box, "win11-bluetooth", "Bluetooth", None, self.state_switch("bt", self.shell.qs.set_bt))
+        self.bt_list = self.part(box, "Devices")
+        head = Gtk.Box()
+        head.add_css_class("st-section")
+        t = label("New devices")
+        t.set_hexpand(True)
+        head.append(t)
+        self.again = button(icon("win11-refresh", 16), "dlg-back", tooltip="Search again", on_click=self.search_bt)
+        head.append(self.again)
+        box.append(head)
+        self.bt_list.dots = ScanDots()
+        box.append(self.bt_list.dots)
+        self.new_list = self.part(box)
+        self.link(box, "win11-devices", "More Bluetooth settings", "Files, adapters, every detail of a device",
+                  lambda: spawn("blueman-manager"), external=True)
+        self.was_on = self.shown = self.bt_open = None
+
+    @staticmethod
+    def part(box, title=None):
+        if title:
+            box.append(label(title, "st-section"))
+        lst = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        lst.add_css_class("st-group")
+        lst.add_css_class("st-nets")
+        lst.seen = set()
+        box.append(lst)
+        return lst
+
+    def show_rescan(self, _lst, show):
+        self.again.set_visible(show)
+
+    def synced(self):
+        on = bool(self.state.get("bt"))
+        if on != self.was_on:
+            self.was_on = on
+            self.shown = None
+            if on:
+                self.search_bt()
+            else:
+                self.stop_bt_search()
+        self.load_bt()
+
+    def load_bt(self):
+        gen = self.gen
+        bg(QuickSettings.scan_bt, lambda d: gen == self.gen and self.show_bt(d))
+
+    def show_bt(self, devices):
+        on, searching = bool(self.state.get("bt")), getattr(self, "bt_searching", False)
+        self.again.set_visible(on and not searching)
+        key = (on, searching, json.dumps(devices, sort_keys=True))
+        if key == self.shown:
+            return
+        self.shown = key
+        for lst, wanted, none in (
+                (self.bt_list, [d for d in devices if d["paired"]], "No devices yet"),
+                (self.new_list, [d for d in devices if not d["paired"]] if on else [],
+                 "Searching for devices…" if searching else "No new devices found")):
+            clear(lst)
+            if wanted and on:
+                QuickSettings.add_rows(lst, [(d["mac"], self.bt_row(d)) for d in wanted])
+            else:
+                lst.append(label(none if on else "Bluetooth is turned off", "empty-text", xalign=0.5))
+
+    def left(self):
+        self.stop_bt_search()
+
+
+class SoundPage(SettingsPage):
+    """Where sound plays and which microphone is used, and how loud."""
+    NAME = "Sound"
+    SINK, SOURCE = "@DEFAULT_AUDIO_SINK@", "@DEFAULT_AUDIO_SOURCE@"
+
+    def build(self, box):
+        self.pending = {}
+        box.append(label("Output", "st-section", "st-first"))
+        self.out_rows = self.group(box, "win11-speaker", "Choose where to play sound", "Speakers, headphones, screens")
+        self.out_vol = self.slider_control(0, 0, 100, self.shell.qs.set_volume)
+        self.card(box, "win11-volume-2", "Volume", None, self.out_vol)
+        box.append(label("Input", "st-section"))
+        self.in_rows = self.group(box, "win11-mic", "Choose a device for speaking or recording", "Microphones")
+        self.in_vol = self.slider_control(0, 0, 100, self.set_input)
+        self.card(box, "win11-mic", "Input volume", None, self.in_vol)
+        box.append(label("Advanced", "st-section"))
+        self.link(box, "win11-speaker", "Volume mixer", "The volume of each app, device profiles",
+                  lambda: spawn("pavucontrol"), external=True)
+        self.shown = None
+        gen = self.gen
+
+        def again():
+            if gen != self.gen or not self.win:
+                return False
+            self.load()
+            return True
+        self.load()
+        GLib.timeout_add(2000, again)
+
+    def set_input(self, v):
+        if self.pending.get("in"):
+            GLib.source_remove(self.pending["in"])
+
+        def fire():
+            self.pending["in"] = 0
+            bg(lambda: ok(["wpctl", "set-volume", self.SOURCE, f"{v / 100:.2f}"]))
+            return False
+        self.pending["in"] = GLib.timeout_add(40, fire)
+
+    @staticmethod
+    def sources():
+        try:
+            found = json.loads(sh(["pactl", "-f", "json", "list", "sources"], timeout=5) or "[]")
+        except ValueError:
+            found = []
+        default = sh(["pactl", "get-default-source"], timeout=3).strip()
+        return [{"name": s.get("name", ""), "label": s.get("description") or s.get("name", ""),
+                 "default": s.get("name") == default}
+                for s in found if not s.get("name", "").endswith(".monitor")]
+
+    def read(self):
+        def volume(dev):
+            m = re.search(r"([\d.]+)", sh(["wpctl", "get-volume", dev]))
+            return min(100, round(float(m.group(1)) * 100)) if m else 0
+        return QuickSettings.scan_sinks(), self.sources(), volume(self.SINK), volume(self.SOURCE)
+
+    def load(self):
+        gen = self.gen
+        bg(self.read, lambda res: gen == self.gen and self.show_devices(*res))
+
+    def show_devices(self, sinks, sources, out, inp):
+        self.out_vol.show_value(out)
+        self.in_vol.show_value(inp)
+        key = (sinks, sources)
+        if key == self.shown:
+            return
+        self.shown = key
+        for rows, devs, kind, none in ((self.out_rows, sinks, "sink", "No output devices"),
+                                       (self.in_rows, sources, "source", "No input devices")):
+            self.radios(rows, [(d["label"], d["default"]) for d in devs],
+                        lambda i, devs=devs, kind=kind: self.pick(kind, devs[i]["name"]))
+            if not devs:
+                rows.append(label(none, "empty-text", xalign=0.5))
+
+    def pick(self, kind, name):
+        bg(lambda: ok(["pactl", f"set-default-{kind}", name], timeout=5), lambda _r: self.load())
+
+
+class BackgroundPage(SettingsPage):
+    """The pictures in Pictures/Wallpapers; a click makes one the background
+    (scripts/wallpaper.sh, like Win + W)."""
+    NAME = "Background"
+    TYPES = (".jpg", ".jpeg", ".png", ".webp")
+    THUMB = (148, 92)
+
+    @staticmethod
+    def folder():
+        pics = GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_PICTURES) or os.path.expanduser("~/Pictures")
+        return os.path.join(pics, "Wallpapers")
+
+    @staticmethod
+    def current():
+        try:
+            with open(os.path.expanduser("~/.config/hypr/.current_wallpaper")) as f:
+                return f.read().strip()
+        except OSError:
+            return ""
+
+    def files(self):
+        try:
+            names = sorted(os.listdir(self.folder()))
+        except OSError:
+            return []
+        return [os.path.join(self.folder(), n) for n in names
+                if n.lower().endswith(self.TYPES) and ".poster." not in n.lower()]
+
+    def build(self, box):
+        self.big = FixedPicture(368, 230, content_fit=Gtk.ContentFit.COVER, can_shrink=True)
+        self.big.add_css_class("bg-now")
+        self.big.set_overflow(Gtk.Overflow.HIDDEN)
+        self.big.set_halign(Gtk.Align.START)
+        box.append(self.big)
+        rows = self.group(box, "win11-photo", "Choose a photo", "The pictures in Pictures/Wallpapers")
+        flow = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, max_children_per_line=12, homogeneous=True,
+                           halign=Gtk.Align.START, column_spacing=4, row_spacing=4)
+        flow.add_css_class("bg-grid")
+        rows.append(flow)
+        self.tiles, files, now = {}, self.files(), self.current()
+        for path in files:
+            pic = FixedPicture(*self.THUMB, content_fit=Gtk.ContentFit.COVER, can_shrink=True)
+            pic.add_css_class("bg-pic")
+            pic.set_overflow(Gtk.Overflow.HIDDEN)
+            b = button(pic, "bg-tile", on_click=lambda p=path: self.choose(p))
+            if path == now:
+                b.add_css_class("selected")
+            flow.append(b)
+            self.tiles[path] = (b, pic)
+        if not files:
+            flow.set_visible(False)
+            rows.append(label("No pictures there yet", "empty-text", xalign=0.5))
+        self.link(box, "win11-folder", "Open the folder", "Put your own pictures in there",
+                  lambda: spawn(["xdg-open", self.folder()]), external=True)
+        self.link(box, "win11-find-online", "Find more online", "wallhaven.cc",
+                  lambda: spawn([f"{SCRIPTS}/wallpaper.sh", "online"]), external=True)
+        gen = self.gen
+
+        def load():                     # big pictures take a while: one after the other
+            for path in ([now] if now else []) + files:
+                if gen != self.gen:
+                    return
+                tex = self.texture(path, 800 if path == now else 360)
+                if tex:
+                    GLib.idle_add(lambda p=path, t=tex: gen == self.gen and self.loaded(p, t) and False)
+        bg(load)
+
+    @staticmethod
+    def texture(path, width):
+        try:
+            gi.require_version("GdkPixbuf", "2.0")
+            from gi.repository import GdkPixbuf
+            return Gdk.Texture.new_for_pixbuf(GdkPixbuf.Pixbuf.new_from_file_at_scale(path, width, -1, True))
+        except (GLib.Error, ValueError):
+            return None
+
+    def loaded(self, path, tex):
+        if path in self.tiles:
+            self.tiles[path][1].set_paintable(tex)
+        if path == self.current() and not self.big.get_paintable():
+            self.big.set_paintable(tex)
+
+    def choose(self, path):
+        for p, (b, _pic) in self.tiles.items():
+            (b.add_css_class if p == path else b.remove_css_class)("selected")
+        spawn([f"{SCRIPTS}/wallpaper.sh", path])
+        gen = self.gen
+        bg(lambda: self.texture(path, 800), lambda t: gen == self.gen and t and self.big.set_paintable(t))
+
+
 # ── Display settings (Win + I → Displays) ──────────────────────────────────
-class DisplaySettings:
+class DisplaySettings(SettingsPage):
     """Like Windows' Settings → Display: the screens as numbered rectangles,
     drawn by their real resolution (like Windows – a big screen at 200 %
     doesn't look tiny), with name and resolution; drag them into place (they
@@ -6854,38 +7709,24 @@ class DisplaySettings:
     screens, per screen: scale (100 % … 300 %) and "Make this my main
     display". Apply sets it in Hyprland right away and keeps it in
     ~/.config/hypr/monitors.lua (hyprland.lua loads that file)."""
-    W, H = 560, 300
+    NAME = "Display"
+    W, H = 320, 230
     SNAP = 0.12                     # of the smaller screen's size: closer than this snaps
 
     def __init__(self, app, shell):
-        self.app, self.shell = app, shell
-        self.win = None
+        super().__init__(app, shell)
         self.items = []
         self.sel = 0
         self.drag = None
         self.updating = False
         self.confirming = None          # after Apply, until kept or reverted
 
-    # ── window ──
-    def show(self):
-        if self.win:
-            self.win.present()
-            return
+    # ── page ──
+    def build(self, box):
         self.load()
-        win = Gtk.Window(application=self.app, title="Display settings")
-        dialog_titlebar(win, "Settings")
-        win.set_default_size(620, 640)
-        win.set_resizable(False)            # a dialog: no maximize / full screen (see hyprland.lua)
-        win.add_css_class("display-settings")
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
-        box.add_css_class("ds-body")
-        box.append(label("Display", "ds-title"))
-        hint = label("Drag the displays to arrange them the way they stand on your desk. "
-                     "Win + P switches between extend, duplicate and one screen.", "ds-hint", ellipsize=False)
-        hint.set_wrap(True)
-        box.append(hint)
-        frame = Gtk.Box()
+        frame = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         frame.add_css_class("ds-canvas")
+        frame.append(label("Drag the displays to arrange them the way they stand on your desk.", "st-sub"))
         self.area = Gtk.DrawingArea(content_width=self.W, content_height=self.H, hexpand=True)
         self.area.set_draw_func(self.draw)
         drag = Gtk.GestureDrag()
@@ -6894,40 +7735,30 @@ class DisplaySettings:
         drag.connect("drag-end", self.on_end)
         self.area.add_controller(drag)
         frame.append(self.area)
-        box.append(frame)
-        row = Gtk.Box(spacing=8)
+        row = Gtk.Box(spacing=12)
+        self.info = label("", "st-sub")
+        self.info.set_hexpand(True)
+        row.append(self.info)
         ident = Gtk.Button(label="Identify")
         ident.add_css_class("ds-button")
         ident.connect("clicked", lambda *_: self.identify())
         row.append(ident)
-        box.append(row)
-        self.info = label("", "ds-info", ellipsize=False)
-        box.append(self.info)
-        scale_row = Gtk.Box(spacing=12)
-        scale_row.append(label("Scale", "ds-info"))
-        self.scales = []
-        self.scale_dd = Gtk.DropDown.new_from_strings(["100%"])
-        self.scale_dd.add_css_class("ds-drop")
-        self.scale_dd.connect("notify::selected", self.on_scale)
-        scale_row.append(self.scale_dd)
-        box.append(scale_row)
-        rate_row = Gtk.Box(spacing=12)
-        rate_row.append(label("Refresh rate", "ds-info"))
-        self.rates = []
-        self.rate_dd = Gtk.DropDown.new_from_strings(["60 Hz"])
-        self.rate_dd.add_css_class("ds-drop")
-        self.rate_dd.connect("notify::selected", self.on_rate)
-        rate_row.append(self.rate_dd)
-        box.append(rate_row)
-        self.main_chk = Gtk.CheckButton(label="Make this my main display")
-        self.main_chk.add_css_class("ds-check")
-        self.main_chk.connect("toggled", self.on_main)
-        box.append(self.main_chk)
+        frame.append(row)
+        box.append(frame)
+        box.append(label("Scale & layout", "st-section"))
+        self.scales, self.rates = [], []
+        self.scale_dd = Combo(picked=self.on_scale)
+        self.card(box, "win11-scale", "Scale", "Change the size of text, apps, and other items", self.scale_dd)
+        self.rate_dd = Combo(picked=self.on_rate)
+        self.card(box, "win11-refresh", "Refresh rate", "A higher rate gives smoother motion, but uses more power",
+                  self.rate_dd)
+        rows = self.group(box, "win11-monitor", "Multiple displays",
+                          "Win + P switches between extend, duplicate and one screen")
+        self.main_chk = self.check(rows, "Make this my main display", False, self.on_main)
         # bottom: "Apply" – or, after applying, Windows' question with a countdown
-        self.bottom = Gtk.Stack(vexpand=True, valign=Gtk.Align.END,
-                                transition_type=Gtk.StackTransitionType.SLIDE_UP_DOWN,
+        self.bottom = Gtk.Stack(transition_type=Gtk.StackTransitionType.SLIDE_UP_DOWN,
                                 transition_duration=220)       # the question slides in
-        actions = Gtk.Box(halign=Gtk.Align.END, spacing=8)
+        actions = Gtk.Box(halign=Gtk.Align.END, valign=Gtk.Align.END, spacing=8)
         self.apply_btn = Gtk.Button(label="Apply")
         self.apply_btn.add_css_class("ds-button")
         self.apply_btn.add_css_class("ds-accent")
@@ -6939,7 +7770,7 @@ class DisplaySettings:
         conf.add_css_class("ds-confirm")
         txt = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=True, valign=Gtk.Align.CENTER)
         txt.append(label("Keep these display settings?", "ds-confirm-title"))
-        self.count_lbl = label("", "ds-hint")
+        self.count_lbl = label("", "st-sub")
         txt.append(self.count_lbl)
         conf.append(txt)
         keep = Gtk.Button(label="Keep changes", valign=Gtk.Align.CENTER)
@@ -6954,18 +7785,12 @@ class DisplaySettings:
         rev.connect("clicked", lambda *_: self.revert())
         conf.append(rev)
         self.bottom.add_named(conf, "confirm")
-        box.append(self.bottom)
-        win.set_child(box)
-        win.connect("close-request", self.closed)
-        self.win = win
         self.update_info()
-        win.present()
+        return self.bottom
 
-    def closed(self, *_):
-        if self.confirming:                 # closed without "Keep changes": back, like Windows
+    def left(self):
+        if self.confirming:                 # left without "Keep changes": back, like Windows
             self.revert()
-        self.win = None
-        return False
 
     def load(self):
         mons = displays.monitors()
@@ -7125,29 +7950,21 @@ class DisplaySettings:
         # only the scales this screen can do (see displays.valid_scales)
         if self.scales != m["scales"]:
             self.scales = m["scales"]
-            self.scale_dd.set_model(Gtk.StringList.new([f"{round(v * 100)}%" for v in self.scales]))
+            self.scale_dd.set_options([f"{round(v * 100)}%" for v in self.scales])
         near = min(range(len(self.scales)), key=lambda k: abs(self.scales[k] - m["scale"]))
         self.scale_dd.set_selected(near)
         self.scale_dd.set_sensitive(not self.confirming)
         # the refresh rates it offers at this resolution
         if self.rates != m["rates"]:
             self.rates = m["rates"]
-            self.rate_dd.set_model(Gtk.StringList.new([displays.rate_label(r) for r in self.rates]))
+            self.rate_dd.set_options([displays.rate_label(r) for r in self.rates])
         self.rate_dd.set_selected(min(range(len(self.rates)), key=lambda k: abs(self.rates[k] - m["rate"])))
         self.rate_dd.set_sensitive(not self.confirming and len(self.rates) > 1)
         self.updating = False
 
-    def on_rate(self, dd, _p):
-        if self.updating or not self.items or dd.get_selected() >= len(self.rates):
-            return
-        rate = self.rates[dd.get_selected()]
-        if rate == self.items[self.sel]["rate"]:
-            return
-        self.items[self.sel]["rate"] = rate
+    def on_rate(self, i):
+        self.items[self.sel]["rate"] = self.rates[i]
         self.changed()
-        # only the text: update_info() would rebuild this drop-down's list
-        # from inside its own "selected" signal – GTK then reported the
-        # selection again, and again … winshell hung in that loop
         self.info_text()
 
     def info_text(self):
@@ -7155,19 +7972,15 @@ class DisplaySettings:
         self.info.set_text(f"Display {self.sel + 1}  ·  {m['label']}  ·  {m['pw']} × {m['ph']}  ·  "
                            f"{displays.rate_label(m['rate'])}  ·  {m['name']}")
 
-    def on_scale(self, dd, _p):
-        if self.updating or not self.items or dd.get_selected() >= len(self.scales):
-            return
-        if self.scales[dd.get_selected()] == self.items[self.sel]["scale"]:
-            return
-        self.items[self.sel]["scale"] = self.scales[dd.get_selected()]
+    def on_scale(self, i):
+        self.items[self.sel]["scale"] = self.scales[i]
         self.changed()
         self.area.queue_draw()
 
-    def on_main(self, chk):
+    def on_main(self, on):
         if self.updating:
             return
-        if chk.get_active():
+        if on:
             self.primary = self.items[self.sel]["name"]
             self.main_chk.set_sensitive(False)
         self.changed()
@@ -7364,17 +8177,17 @@ MOUSE_JSON = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("
                           "winshell", "mouse.json")
 
 
-class MouseSettings:
+class MouseSettings(SettingsPage):
     """Like Windows' Settings → Bluetooth & devices → Mouse / Touchpad:
     primary button, pointer speed (1–20, Windows' 10 is the default), lines
     to scroll at a time (3 by default) and the touchpad's cursor and scroll
     speed. Changes apply right away and are kept in ~/.config/hypr/mouse.lua
     (hyprland.lua loads it; per machine, not in the repo)."""
+    NAME = "Mouse"
     DEFAULTS = {"right": False, "speed": 10, "lines": 3, "tp_speed": 5, "tp_scroll": 5}
 
     def __init__(self, app, shell):
-        self.app, self.shell = app, shell
-        self.win = None
+        super().__init__(app, shell)
         self.timer = 0
         self.cfg = dict(self.DEFAULTS)
         try:
@@ -7432,154 +8245,63 @@ class MouseSettings:
             GLib.source_remove(self.timer)
         self.timer = GLib.timeout_add(150, self.apply)     # while dragging: not on every step
 
-    # ── window ──
-    def slider(self, box, title, key, lo, hi, note=None):
-        box.append(label(title, "ds-info"))
-        row = Gtk.Box(spacing=12)
-        sc = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, lo, hi, 1)
-        sc.set_hexpand(True)
-        sc.set_draw_value(False)
-        sc.set_round_digits(0)
-        sc.set_value(self.cfg[key])
-        sc.add_css_class("ms-scale")
-        # the mouse wheel / touchpad doesn't move it: scrolling over the window
-        # changed the speeds while you scrolled (the scroll speed itself too)
-        # and it jumped around; drag or click it instead
-        no_wheel = Gtk.EventControllerScroll(flags=Gtk.EventControllerScrollFlags.BOTH_AXES,
-                                             propagation_phase=Gtk.PropagationPhase.CAPTURE)
-        no_wheel.connect("scroll", lambda *_: True)
-        sc.add_controller(no_wheel)
-        val = label(str(self.cfg[key]), "ds-info")
-        val.set_width_chars(3)
+    # ── page ──
+    def slider(self, box, ic, title, sub, key, lo, hi):
+        self.card(box, ic, title, sub,
+                  self.slider_control(self.cfg[key], lo, hi, lambda v: self.changed(key, v)))
 
-        def moved(s):
-            v = int(round(s.get_value()))
-            val.set_text(str(v))
-            self.changed(key, v)
-        sc.connect("value-changed", moved)
-        row.append(sc)
-        row.append(val)
-        box.append(row)
-        if note:
-            box.append(label(note, "ds-hint"))
-
-    def show(self):
-        if self.win:
-            self.win.present()
-            return
-        win = Gtk.Window(application=self.app, title="Mouse settings")
-        dialog_titlebar(win, "Settings")
-        win.set_default_size(520, 470)
-        win.set_resizable(False)            # a dialog: no maximize / full screen (see hyprland.lua)
-        win.add_css_class("display-settings")
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
-        box.add_css_class("ds-body")
-        box.append(label("Mouse", "ds-title"))
-        row = Gtk.Box(spacing=12)
-        row.append(label("Primary mouse button", "ds-info"))
-        dd = Gtk.DropDown.new_from_strings(["Left", "Right"])
-        dd.add_css_class("ds-drop")
-        dd.set_halign(Gtk.Align.END)
-        dd.set_hexpand(True)
-        dd.set_selected(1 if self.cfg["right"] else 0)
-        dd.connect("notify::selected", lambda d, _p: self.changed("right", d.get_selected() == 1))
-        row.append(dd)
-        box.append(row)
-        self.slider(box, "Mouse pointer speed", "speed", 1, 20)
-        self.slider(box, "Lines to scroll at a time", "lines", 1, 15)
+    def build(self, box):
+        self.card(box, "win11-mouse", "Primary mouse button", None,
+                  Combo(["Left", "Right"], 1 if self.cfg["right"] else 0, lambda i: self.changed("right", i == 1)))
+        self.slider(box, "win11-pointer", "Mouse pointer speed", None, "speed", 1, 20)
+        self.slider(box, "win11-scroll", "Lines to scroll at a time", "How far one step of the wheel goes",
+                    "lines", 1, 15)
         if self.touchpads():
-            t = label("Touchpad", "ds-title")
-            t.set_margin_top(12)
-            box.append(t)
-            self.slider(box, "Cursor speed", "tp_speed", 1, 10)
-            self.slider(box, "Scroll speed", "tp_scroll", 1, 10)
-        actions = Gtk.Box(halign=Gtk.Align.END, spacing=8, vexpand=True, valign=Gtk.Align.END)
-        reset = Gtk.Button(label="Reset to defaults")
+            box.append(label("Touchpad", "st-section"))
+            self.slider(box, "win11-touchpad", "Cursor speed", None, "tp_speed", 1, 10)
+            self.slider(box, "win11-scroll", "Scroll speed", None, "tp_scroll", 1, 10)
+        reset = Gtk.Button(label="Reset")
         reset.add_css_class("ds-button")
 
         def do_reset(*_):
             self.cfg = dict(self.DEFAULTS)
             self.apply()
-            win.close()
-            GLib.timeout_add(50, lambda: self.show() and False)
+            self.shell.settings_window.fill()
         reset.connect("clicked", do_reset)
-        actions.append(reset)
-        box.append(actions)
-        win.set_child(box)
-        win.connect("close-request", self.closed)
-        self.win = win
-        win.present()
+        self.card(box, "win11-restart", "Reset to defaults", "Mouse and touchpad as they were at first", reset)
 
-    def closed(self, *_):
+    def left(self):
         if self.timer:
             GLib.source_remove(self.timer)
             self.apply()
-        self.win = None
-        return False
 
 
 # ── Taskbar settings (right click on the taskbar, Win + I → Taskbar) ────────
-class TaskbarSettings:
+class TaskbarSettings(SettingsPage):
     """Like Windows' Settings → Personalization → Taskbar: where the icons
-    are (left or center), the "show desktop" sliver, and the clock: seconds on / off, 24-hour or
-    12-hour time. Changes apply right away on every screen; kept in
-    ~/.config/winshell/taskbar.json with the pinned apps."""
+    are (left or center), the "show desktop" sliver, and the clock: seconds
+    on / off, 24-hour or 12-hour time. Changes apply right away on every
+    screen; kept in ~/.config/winshell/taskbar.json with the pinned apps."""
+    NAME = "Taskbar"
 
-    def __init__(self, app, shell):
-        self.app, self.shell = app, shell
-        self.win = None
-
-    @staticmethod
-    def row(box, title, control):
-        row = Gtk.Box(spacing=12)
-        row.append(label(title, "ds-info"))
-        control.set_halign(Gtk.Align.END)
-        control.set_valign(Gtk.Align.CENTER)
-        control.set_hexpand(True)
-        row.append(control)
-        box.append(row)
-
-    def switch(self, box, title, key):
-        sw = Gtk.Switch(active=self.shell.taskbar.cfg[key])
-        sw.connect("notify::active", lambda w, _p: self.shell.taskbar.set_option(key, w.get_active()))
-        self.row(box, title, sw)
-
-    def choice(self, box, title, key, options):
+    def choice(self, rows, title, key, options):
         """A drop-down; options: [(value, text)]."""
         values = [v for v, _t in options]
-        dd = Gtk.DropDown.new_from_strings([t for _v, t in options])
-        dd.add_css_class("ds-drop")
-        dd.set_selected(values.index(self.shell.taskbar.cfg[key]))
-        dd.connect("notify::selected", lambda d, _p: self.shell.taskbar.set_option(key, values[d.get_selected()]))
-        self.row(box, title, dd)
+        tb = self.shell.taskbar
+        self.row(rows, title, Combo([t for _v, t in options], values.index(tb.cfg[key]),
+                                    lambda i: tb.set_option(key, values[i])))
 
-    def show(self):
-        if self.win:
-            self.win.present()
-            return
-        win = Gtk.Window(application=self.app, title="Taskbar settings")
-        dialog_titlebar(win, "Settings")
-        win.set_default_size(520, 370)
-        win.set_resizable(False)            # a dialog: no maximize / full screen (see hyprland.lua)
-        win.add_css_class("display-settings")
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
-        box.add_css_class("ds-body")
-        box.append(label("Taskbar", "ds-title"))
-        self.choice(box, "Taskbar alignment", "align", [("left", "Left"), ("center", "Center")])
-        self.switch(box, "Show desktop button in the far corner", "peek")
-        t = label("Clock", "ds-title")
-        t.set_margin_top(12)
-        box.append(t)
-        self.switch(box, "Show seconds in the clock", "seconds")
-        self.choice(box, "Time format", "clock", [("24", "24-hour (14:30)"), ("12", "12-hour (2:30 PM)")])
-        win.set_child(box)
-        win.connect("close-request", self.closed)
-        self.win = win
-        win.present()
+    def option(self, rows, title, key):
+        tb = self.shell.taskbar
+        self.check(rows, title, tb.cfg[key], lambda on: tb.set_option(key, on))
 
-    def closed(self, *_):
-        self.win = None
-        return False
+    def build(self, box):
+        rows = self.group(box, "win11-taskbar", "Taskbar behaviors", "Taskbar alignment and show desktop")
+        self.choice(rows, "Taskbar alignment", "align", [("left", "Left"), ("center", "Center")])
+        self.option(rows, "Select the far corner of the taskbar to show the desktop", "peek")
+        rows = self.group(box, "win11-clock", "Clock", "Seconds and time format")
+        self.option(rows, "Show seconds in the taskbar clock", "seconds")
+        self.choice(rows, "Time format", "clock", [("24", "24-hour (14:30)"), ("12", "12-hour (2:30 PM)")])
 
 
 # ── Win + P: project ────────────────────────────────────────────────────────
@@ -9149,7 +9871,6 @@ class WinShell(Gtk.Application):
         self.deskslide = DesktopSlide(self, self)
         self.desk = DesktopAnim(self, self)
         self.clip = ClipboardPanel(self, self)
-        self.settings = SettingsMenu(self, self)
         self.shutdown = ShutdownDialog(self, self)
         self.start = StartMenu(self, self)
         self.calendar = CalendarFlyout(self, self)
@@ -9167,6 +9888,7 @@ class WinShell(Gtk.Application):
         self.tray = tray_mod.Tray(lambda: GLib.idle_add(self.taskbar.tray_changed))
         import thispc                       # "This PC" for Dolphin: drive tiles with free space
         self.thispc = thispc.ThisPC()
+        self.settings_window = SettingsWindow(self, self)
         self.display_settings = DisplaySettings(self, self)
         self.mouse_settings = MouseSettings(self, self)
         self.taskbar_settings = TaskbarSettings(self, self)
@@ -9494,7 +10216,7 @@ class WinShell(Gtk.Application):
         elif what == "clipboard":               # Win + V
             self.clip.hide() if arg == "hide" else self.clip.toggle()
         elif what == "settings":                # Win + I
-            self.settings.hide() if arg == "hide" else self.settings.toggle()
+            self.settings_window.hide() if arg == "hide" else self.settings_window.show_app(arg)
         elif what == "desk":                    # hyprland.lua: minimize / show desktop animation
             if arg in ("out", "in") and len(args) > 3 and args[2].isidentifier() and args[3].isdigit():
                 self.desk.run(arg, args[2], int(args[3]), args[4:])
@@ -9504,6 +10226,8 @@ class WinShell(Gtk.Application):
             self.taskview.hide() if arg == "hide" else self.taskview.toggle()
         elif what == "mouse":                   # Win + I → Mouse
             self.mouse_settings.show()
+        elif what == "taskbar":                 # Win + I → Taskbar
+            self.taskbar_settings.show()
         elif what == "displays":                # Win + I → Displays
             ds = self.display_settings
             ds.show()

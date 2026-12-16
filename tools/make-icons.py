@@ -358,6 +358,33 @@ save("code", f'<path d="M8.5 7.5L4 12l4.5 4.5M15.5 7.5L20 12l-4.5 4.5M13.25 5.5l
 # the taskbar (Win + I → Taskbar): a screen with the bar at its bottom
 save("taskbar", f'<rect x="3" y="4.5" width="18" height="15" rx="2.25" {st}/><path d="M3 15h18" {st}/>'
                 f'<path d="M9.25 17.3h.01M12 17.3h.01M14.75 17.3h.01" stroke="{W}" stroke-width="1.6"/>')
+# the Settings window
+save("back", f'<path d="M20 12H4.5M11 5l-7 7 7 7" {st}/>')
+save("menu", f'<path d="M4 7h16M4 12h16M4 17h16" {st}/>')
+save("find", f'<circle cx="14" cy="10" r="6.25" {st}/><path d="M9.4 14.6L4 20" {st}/>')
+save("clock", f'<circle cx="12" cy="12" r="8.75" {st}/><path d="M12 7v5.25h4" {st}/>')
+save("scale", f'<rect x="3.5" y="3.5" width="17" height="17" rx="2.25" {st}/>'
+              f'<path d="M12.5 7h4.5v4.5M17 7l-5 5M3.5 12.5H10a1.5 1.5 0 0 1 1.5 1.5v6.5" {st}/>')
+save("pointer", f'<path d="M6 3.75v15.5l4.2-4h6.3z" {st}/>')
+save("scroll", f'<path d="M12 4v16M8.25 7.5L12 3.75l3.75 3.75M8.25 16.5L12 20.25l3.75-3.75" {st}/>')
+save("touchpad", f'<rect x="3" y="4.75" width="18" height="14.5" rx="2.25" {st}/><path d="M3 14.5h18M12 14.5v4.75" {st}/>')
+save("check-dark", '<path d="M5.5 12.5l4.25 4.25L18.75 7.5" stroke="#000000" stroke-width="2.2"/>')
+# … its categories, in colour
+save("nav-system", '<defs><linearGradient id="a" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#3cd2f5"/>'
+     '<stop offset="1" stop-color="#0f6cbd"/></linearGradient></defs><rect x="2" y="4" width="20" height="14" rx="1.75" fill="url(#a)"/>'
+     '<path d="M7.5 20.5h9" stroke="#9aa5b1" stroke-width="1.75"/>')
+save("nav-devices", '<defs><linearGradient id="a" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2b9bf4"/>'
+     '<stop offset="1" stop-color="#0a5fc2"/></linearGradient></defs><rect x="4.5" y="1.5" width="15" height="21" rx="7.5" fill="url(#a)"/>'
+     '<path d="M8.25 8.25l7.25 7-3.5 3.25v-13l3.5 3.25-7.25 7" stroke="#ffffff" stroke-width="1.5"/>')
+save("nav-network", '<defs><linearGradient id="a" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#4fd8f7"/>'
+     '<stop offset="1" stop-color="#1273d0"/></linearGradient></defs>'
+     '<path d="M12 20.500L1.750 9.250a14.500 14.500 0 0 1 20.500 0z" fill="url(#a)"/>'
+     '<path d="M12 20.500L6.800 14.800a7.500 7.500 0 0 1 10.400 0z" fill="#ffffff" fill-opacity="0.300"/>')
+save("nav-personalization", '<defs><linearGradient id="a" x1="1" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#d7dde3"/>'
+     '<stop offset="1" stop-color="#8b98a5"/></linearGradient><linearGradient id="b" x1="1" y1="0" x2="0" y2="1">'
+     '<stop offset="0" stop-color="#ffb13d"/><stop offset="1" stop-color="#e2571e"/></linearGradient></defs>'
+     '<path d="M20.9 3.1c-1-1-2.5-.8-3.6.2L9.2 11.4l3.4 3.4 8.1-8.1c1-1.1 1.200-2.600.2-3.600z" fill="url(#a)"/>'
+     '<path d="M8.200 12.500c-2.600.1-4 1.900-4.200 4.200-.1 1.500-.8 2.500-2 3.300 3.600 1.500 9.400.8 9.600-4.100z" fill="url(#b)"/>')
 save("window", f'<rect x="3.75" y="5" width="16.5" height="14" rx="2" {st}/><path d="M3.75 9h16.5" {st}/>')
 save("lock", f'<rect x="5" y="10.5" width="14" height="10" rx="2" {st}/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3" {st}/>')
 # power: open ring (gap at the top) + short stem, like Segoe Fluent "PowerButton"

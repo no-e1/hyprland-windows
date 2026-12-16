@@ -14,13 +14,15 @@ mostly drawn by **winshell**, a GTK4 + layer-shell daemon in `hypr/winshell`.
 - **Start menu** (Windows key): all apps A–Z, search for apps and the files
   and folders in your home folder, power and sign-out menu
 - **Flyouts**: quick settings (Wi-Fi, Bluetooth, airplane mode, do not
-  disturb, brightness, volume), calendar with notification center, settings
-  (Win + I), clipboard history (Win + V), volume / brightness OSD
+  disturb, brightness, volume), calendar with notification center,
+  clipboard history (Win + V), volume / brightness OSD
 - **Windows**: Alt+Tab with live previews, task view (Win + Tab), snapping
   with snap preview, minimize / show desktop animations into the taskbar,
   title bars (hyprbars plugin), virtual desktops spanning all screens
 - **Lock screen** like Windows 11 (fingerprint supported), Win + P to
-  project, display and mouse settings, Snipping Tool-style screenshots
+  project, Snipping Tool-style screenshots
+- **Settings app** (Win + I) like Windows 11's: display, sound, Bluetooth,
+  mouse, Wi-Fi, background, taskbar; any size, with search
 - **winterm**, a terminal like Windows Terminal (tabs in the title bar)
 - Dolphin set up like Explorer (incl. a "This PC" view), Windows 11 style
   icons, Selawik as the Segoe UI stand-in

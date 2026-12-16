@@ -563,8 +563,7 @@ OWN_TITLEBAR = { "brave-browser", "discord", "vesktop", "webcord", "steam",
                  "md.obsidian.Obsidian", "com.discordapp.Discord", "dev.vencord.Vesktop",
                  "com.brave.Browser", "com.slack.Slack", "com.visualstudio.code",
                  "com.vscodium.codium", "com.valvesoftware.Steam",
-                 -- winshell's settings dialogs: their own bar with – and X
-                 -- only (fixed size, no maximize, no snapping)
+                 -- winshell's Settings window: – □ X in its own title bar
                  "io.github.noe1.winshell",
                  -- winterm: its tabs are in its own title bar (like Windows Terminal)
                  "io.github.noe1.winterm" }
@@ -620,19 +619,18 @@ local function set_geometry(addr, x, y, w, h)
 end
 
 -- Windows with a fixed size, like a Windows dialog – no maximize, no
--- snapping (also not by dragging to an edge), no full screen: winshell's own
--- dialogs (Display / Mouse settings) and apps that only come in one size.
+-- snapping (also not by dragging to an edge), no full screen: apps that only
+-- come in one size.
 -- (Hyprland doesn't tell whether an app can be resized, so they're listed.)
 -- Window classes, lower case.
 FIXED_SIZE = {
-    ["io.github.noe1.winshell"] = true,
     ["mullvad vpn"] = true,
     ["mullvad-vpn"] = true,           -- Mullvad VPN (on Wayland)
 }
 local function fixed_size(w)
     return w and FIXED_SIZE[(w.class or ""):lower()] or false
 end
-hl.window_rule({ name = "winshell-dialogs", match = { class = "^io\\.github\\.noe1\\.winshell$" },
+hl.window_rule({ name = "winshell-settings", match = { class = "^io\\.github\\.noe1\\.winshell$" },
                  float = true, center = true })
 
 -- A window coming out of maximized / snapped: its normal size (no bigger

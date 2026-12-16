@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Settings
+GenericName=Settings
+Comment=Display, sound, Bluetooth, Wi-Fi, background, taskbar
+Exec=winshell-settings
+Icon=win11-settings-app
+Terminal=false
+Categories=Settings;
+Keywords=settings;control panel;display;sound;bluetooth;mouse;wifi;network;background;wallpaper;taskbar;
+StartupWMClass=io.github.noe1.winshell
+StartupNotify=true
