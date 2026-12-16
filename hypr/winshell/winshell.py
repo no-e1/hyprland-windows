@@ -195,6 +195,24 @@ def hypr_json(what):
             return None
 
 
+def is_helper(c):
+    """A little window an app uses for itself, no window to switch to – it
+    isn't on the taskbar, in Alt+Tab or the task view, as on Windows:
+    * the picture at the pointer while something is dragged out of an X11
+      app (neither class nor title: it showed up as an unknown app)
+    * Steam's notifications and menus (untitled, or "notificationtoasts…"):
+      with Steam closed to the tray its icon came and went with each one"""
+    title = c.get("title") or ""
+    if not c.get("class"):
+        return not title
+    return bool(c.get("xwayland")) and c["class"].lower() == "steam" and (
+        not title or title.startswith("notificationtoasts"))
+
+
+def app_windows():
+    return [c for c in hypr_json("clients") or [] if not is_helper(c)]
+
+
 def dispatch(lua):
     """Hyprland dispatch straight over its socket (no hyprctl process)."""
     try:
@@ -490,6 +508,10 @@ def clock_with_dnd(bar):
     return box
 
 
+# An app without an icon of its own: Windows' gear (the icon theme's is a white
+# sheet with a small gear on it)
+DEFAULT_ICON = "win11-settings-app"
+
 # Our own icons for some apps – the same in the start menu as on the taskbar
 APP_ICONS = {"winterm.desktop": "win11-terminal",
              "org.kde.dolphin.desktop": "win11-explorer",
@@ -549,7 +571,7 @@ def steam_game_gicon(cls):
         for n in sorted(names):            # <sha1>.jpg is the game's icon
             if re.fullmatch(r"[0-9a-f]{40}\.(jpg|png|ico)", n):
                 return Gio.FileIcon.new(Gio.File.new_for_path(os.path.join(d, n)))
-    return Gio.ThemedIcon.new_from_names(["steam", "application-x-executable"])
+    return Gio.ThemedIcon.new_from_names(["steam", DEFAULT_ICON])
 
 
 # The icon an X11 window brings along itself (_NET_WM_ICON): apps without a
@@ -613,7 +635,7 @@ def app_gicon(app):
     own = APP_ICONS.get(app.get_id() or "")
     if own:
         return Gio.ThemedIcon.new(own)
-    return app.get_icon() or Gio.ThemedIcon.new("application-x-executable")
+    return app.get_icon() or Gio.ThemedIcon.new(DEFAULT_ICON)
 
 
 class SlideBox(Gtk.Widget):
@@ -633,6 +655,9 @@ class SlideBox(Gtk.Widget):
         self.last = 0
         self.floating = None    # the dragged icon: drawn where the pointer is
         self.float_pos = (0, 0)
+        self.growth = {}        # coming / going: widget -> [size now 0..1, from, to, start time]
+        self.ghosts = {}        # going widget -> the one it stood behind (None: first)
+        self.growth_tick = 0
         if css:
             self.add_css_class(css)
 
@@ -654,20 +679,82 @@ class SlideBox(Gtk.Widget):
             self.floating = None
             self.queue_resize()
 
-    def set_items(self, widgets):
+    GROW_S = 0.18               # an icon comes or goes
+
+    def set_items(self, widgets, animate=False):
+        """animate: new icons grow into the row and the ones that go shrink
+        and fade while the others close the gap (like Windows when an app is
+        opened or closed), not from one frame to the next."""
         widgets = list(widgets)
+        animate = animate and self.get_mapped() and not self.columns
+        before = None
         for w in self.items:
             if w not in widgets:
-                w.unparent()
-                self.pos.pop(w, None)
                 self.collapsed.discard(w)
                 if w is self.floating:
                     self.floating = None
+                if animate:
+                    self.ghosts[w] = before
+                    w.set_can_target(False)
+                    self.grow(w, 0)
+                else:
+                    self.drop(w)
+            else:
+                before = w
         for w in widgets:
+            back = self.ghosts.pop(w, self) is not self     # opened again while it was going
+            if back:
+                w.set_can_target(True)
             if w.get_parent() is not self:
                 w.set_parent(self)
+                if animate:
+                    self.growth[w] = [0.0, 0.0, 1, 0]
+                    back = True
+            if back:
+                self.grow(w, 1)
         self.items = widgets
         self.queue_resize()
+
+    def drop(self, w):
+        self.ghosts.pop(w, None)
+        self.growth.pop(w, None)
+        self.pos.pop(w, None)
+        self.target.pop(w, None)
+        w.unparent()
+        w.set_opacity(1)
+        w.set_can_target(True)
+
+    def grow(self, w, to):
+        now = self.growth.get(w, [1.0])[0]
+        self.growth[w] = [now, now, to, 0]
+        w.set_opacity(now)
+        if not self.growth_tick:
+            self.growth_tick = self.add_tick_callback(self.on_growth)
+
+    def on_growth(self, _w, clock):
+        now = clock.get_frame_time() / 1e6
+        for w, g in list(self.growth.items()):
+            g[3] = g[3] or now
+            p = min(1.0, (now - g[3]) / self.GROW_S)
+            g[0] = g[1] + (g[2] - g[1]) * (1 - (1 - p) ** 3)        # ease-out
+            w.set_opacity(g[0])
+            if p >= 1:
+                if w in self.ghosts:
+                    self.drop(w)
+                else:
+                    self.growth.pop(w)
+        self.queue_resize()
+        if self.growth:
+            return True
+        self.growth_tick = 0
+        return False
+
+    def row(self):
+        """What is drawn, left to right: the icons, and those just going."""
+        out = self.visible_items()
+        for w, before in self.ghosts.items():
+            out.insert(out.index(before) + 1 if before in out else 0, w)
+        return out
 
     def move_item(self, w, index):
         rest = [x for x in self.items if x is not w]
@@ -704,12 +791,13 @@ class SlideBox(Gtk.Widget):
             rows = max(1, -(-i // cols)) if i else 0
             return out, cols * cw if i else 0, rows * ch
         x = 0
+        items = self.row()
         hmax = max([w.measure(Gtk.Orientation.VERTICAL, -1)[1] for w in items] or [0])
         for w in items:
             ww = w.measure(Gtk.Orientation.HORIZONTAL, -1)[1]
             out[w] = (x, 0, ww, height or hmax)
             if w not in self.collapsed:
-                x += ww
+                x += round(ww * self.growth[w][0]) if w in self.growth else ww
         return out, x, hmax
 
     def index_at(self, x, y, exclude=None):
@@ -756,14 +844,20 @@ class SlideBox(Gtk.Widget):
             else:                   # close enough: exactly on its slot, no half pixel
                 px, py = x, y       # left over that lets two hover backgrounds touch
                 self.pos[w] = (x, y)
+            if w in self.growth:    # smaller, in the middle of the room it has
+                g = self.growth[w][0]
+                k = 0.5 + 0.5 * g
+                px, py = px + (ww * g - ww * k) / 2, py + hh * (1 - k) / 2
             t = Gsk.Transform().translate(Graphene.Point().init(px, py))
+            if w in self.growth:
+                t = t.scale(k, k)
             w.allocate(ww, hh, -1, t)
         if moving and not self.tick_id:
             self.last = 0
             self.tick_id = self.add_tick_callback(self.on_tick)
 
     def do_snapshot(self, snapshot):
-        for w in self.items:                    # the dragged icon on top
+        for w in [*self.ghosts, *self.items]:   # the dragged icon on top
             if w is not self.floating:
                 self.snapshot_child(w, snapshot)
         if self.floating is not None and self.floating.get_parent() is self:
@@ -826,7 +920,7 @@ class AppIcons:
             return Gio.ThemedIcon.new(self.OVERRIDE[c])
         return (self.map.get(c) or self.map.get(c.split(".")[-1]) or steam_game_gicon(c)
                 or x11_window_icon(c)
-                or Gio.ThemedIcon.new_from_names([c, "application-x-executable"]))
+                or Gio.ThemedIcon.new_from_names([c, DEFAULT_ICON]))
 
 
 # ── Alt+Tab switcher ─────────────────────────────────────────────────────
@@ -991,7 +1085,7 @@ class Switcher:
     # every open window of this desktop (like Windows), minimized ones too –
     # most recent first. Minimized windows count for the desktop they were on.
     def collect(self):
-        clients = hypr_json("clients") or []
+        clients = app_windows()
         cur = current_desktop()
         wins = []
         for c in clients:
@@ -1430,7 +1524,9 @@ class Switcher:
             GLib.idle_add(refresh_taskbar)          # catch up on what happened meanwhile
             for line in s.makefile("r", errors="replace"):
                 ev, _, data = line.strip().partition(">>")
-                if ev in TASKBAR_EVENTS:
+                if ev in TASKBAR_EVENTS or (
+                        ev == "windowtitle" and SHELL and SHELL.taskbar
+                        and "0x" + data in SHELL.taskbar.helpers):     # a real window after all?
                     GLib.idle_add(refresh_taskbar)
                 if ev in ("configreloaded", "monitoradded", "monitoraddedv2",
                           "monitorremoved", "monitorremovedv2"):
@@ -2896,7 +2992,7 @@ class QuickSettings:
             lst.append(row)
 
     def live_speed(self, lbl, base):
-        """The link speed next to "Connected" (same as the taskbar tooltip)."""
+        """The link speed next to "Connected" (Ethernet / Wi-Fi)."""
         def done(speed):
             if speed and lbl.get_root():
                 lbl.set_text(f"{base} · {speed}")
@@ -4482,6 +4578,12 @@ class StartMenu:
         self.hide()
         spawn(f"sleep 0.2; {SCRIPTS}/powermenu.sh '{action}'")
 
+    def align(self, where):
+        """Taskbar icons on the left: the menu opens in that corner too."""
+        left = where == "left"
+        LS.set_anchor(self.win, LS.Edge.LEFT, left)     # neither side: centered
+        LS.set_margin(self.win, LS.Edge.LEFT, 12 if left else 0)
+
     # apps -----------------------------------------------------------------
     # kitty is the terminal of this setup (shown as "Terminal", APP_NAMES);
     # the other terminal apps that came with the system stay out of the menu
@@ -5209,7 +5311,7 @@ class TaskView:
     @staticmethod
     def windows():
         wins = []
-        for c in hypr_json("clients") or []:
+        for c in app_windows():
             name = (c.get("workspace") or {}).get("name", "")
             if not c.get("mapped") or c.get("hidden") or not c.get("address"):
                 continue
@@ -6564,6 +6666,8 @@ class SettingsMenu:
             ("win11-speaker", "Sound", "Volume, output and input devices", lambda: spawn("pavucontrol")),
             ("win11-monitor", "Displays", "Arrangement, scale, main display", lambda: sh.display_settings.show()),
             ("win11-mouse", "Mouse", "Pointer speed, scrolling, buttons", lambda: sh.mouse_settings.show()),
+            ("win11-taskbar", "Taskbar", "Alignment, clock, seconds, 12 or 24-hour time",
+             lambda: sh.taskbar_settings.show()),
             ("win11-background", "Background", "Wallpaper", lambda: spawn(f"'{self.SCRIPTS}/wallpaper.sh' pick")),
         ]
         if has("nwg-look"):
@@ -7414,6 +7518,70 @@ class MouseSettings:
         return False
 
 
+# ── Taskbar settings (right click on the taskbar, Win + I → Taskbar) ────────
+class TaskbarSettings:
+    """Like Windows' Settings → Personalization → Taskbar: where the icons
+    are (left or center), the "show desktop" sliver, and the clock: seconds on / off, 24-hour or
+    12-hour time. Changes apply right away on every screen; kept in
+    ~/.config/winshell/taskbar.json with the pinned apps."""
+
+    def __init__(self, app, shell):
+        self.app, self.shell = app, shell
+        self.win = None
+
+    @staticmethod
+    def row(box, title, control):
+        row = Gtk.Box(spacing=12)
+        row.append(label(title, "ds-info"))
+        control.set_halign(Gtk.Align.END)
+        control.set_valign(Gtk.Align.CENTER)
+        control.set_hexpand(True)
+        row.append(control)
+        box.append(row)
+
+    def switch(self, box, title, key):
+        sw = Gtk.Switch(active=self.shell.taskbar.cfg[key])
+        sw.connect("notify::active", lambda w, _p: self.shell.taskbar.set_option(key, w.get_active()))
+        self.row(box, title, sw)
+
+    def choice(self, box, title, key, options):
+        """A drop-down; options: [(value, text)]."""
+        values = [v for v, _t in options]
+        dd = Gtk.DropDown.new_from_strings([t for _v, t in options])
+        dd.add_css_class("ds-drop")
+        dd.set_selected(values.index(self.shell.taskbar.cfg[key]))
+        dd.connect("notify::selected", lambda d, _p: self.shell.taskbar.set_option(key, values[d.get_selected()]))
+        self.row(box, title, dd)
+
+    def show(self):
+        if self.win:
+            self.win.present()
+            return
+        win = Gtk.Window(application=self.app, title="Taskbar settings")
+        dialog_titlebar(win, "Settings")
+        win.set_default_size(520, 370)
+        win.set_resizable(False)            # a dialog: no maximize / full screen (see hyprland.lua)
+        win.add_css_class("display-settings")
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        box.add_css_class("ds-body")
+        box.append(label("Taskbar", "ds-title"))
+        self.choice(box, "Taskbar alignment", "align", [("left", "Left"), ("center", "Center")])
+        self.switch(box, "Show desktop button in the far corner", "peek")
+        t = label("Clock", "ds-title")
+        t.set_margin_top(12)
+        box.append(t)
+        self.switch(box, "Show seconds in the clock", "seconds")
+        self.choice(box, "Time format", "clock", [("24", "24-hour (14:30)"), ("12", "12-hour (2:30 PM)")])
+        win.set_child(box)
+        win.connect("close-request", self.closed)
+        self.win = win
+        win.present()
+
+    def closed(self, *_):
+        self.win = None
+        return False
+
+
 # ── Win + P: project ────────────────────────────────────────────────────────
 class ProjectMenu:
     """Win + P like Windows: PC screen only, Duplicate, Extend, Second screen
@@ -7580,18 +7748,24 @@ class SecondaryTaskbar:
                              on_click=lambda: (self.shell.flyouts_on(self.connector),
                                                setattr(self.shell, "start_click_at", time.monotonic()),
                                                self.shell.start.toggle())))
-        self.app_box = Gtk.Box()
+        self.app_box = SlideBox()
         center.append(self.app_box)
-        bar.set_center_widget(center)
+        self.bar, self.center = bar, center
+        align_apps(self, self.shell.taskbar.cfg["align"])
+        taskbar_menu(bar)
         right = Gtk.Box()
         right.add_css_class("tb-right")
         self.clock_lbl = Gtk.Label(justify=Gtk.Justification.RIGHT, xalign=1.0)
         self.clock_lbl.add_css_class("tb-clock-text")
-        self.clock_lbl.set_text(self.shell.taskbar.clock_lbl.get_text())
-        right.append(button(clock_with_dnd(self), "tb-clock",
-                            on_click=lambda: (self.shell.flyouts_on(self.connector),
-                                              self.shell.calendar.toggle())))
-        right.append(button(Gtk.Box(), "tb-peek", on_click=lambda: hypr_eval("ShowDesktop()")))   # like Win + D
+        self.clock_btn = button(clock_with_dnd(self), "tb-clock",
+                                on_click=lambda: (self.shell.flyouts_on(self.connector),
+                                                  self.shell.calendar.toggle()))
+        right.append(self.clock_btn)
+        self.shell.taskbar.show_time(self)
+        self.peek_btn = button(Gtk.Box(), "tb-peek", tooltip="Show desktop",
+                               on_click=lambda: hypr_eval("ShowDesktop()"))     # like Win + D
+        self.peek_btn.set_visible(self.shell.taskbar.cfg["peek"])
+        right.append(self.peek_btn)
         bar.set_end_widget(right)
         self.win.set_child(bar)
         self.refresh()
@@ -7602,10 +7776,8 @@ class SecondaryTaskbar:
         tb = self.shell.taskbar
         keys = list(tb.shown)
         if keys != self.keys:
-            clear(self.app_box)
-            self.buttons = {k: tb.make_app_button(k) for k in keys}
-            for k in keys:
-                self.app_box.append(self.buttons[k])
+            self.buttons = {k: self.buttons.get(k) or tb.make_app_button(k) for k in keys}
+            self.app_box.set_items(list(self.buttons.values()), animate=True)
             self.keys = keys
         for k, b in self.buttons.items():
             main = tb.buttons.get(k)
@@ -8038,6 +8210,7 @@ class Taskbar:
         self.shown = []                                # keys currently in the bar
         self.groups = {}                               # key -> windows, most recent first
         self.active_key = None
+        self.helpers = set()                           # addresses, see is_helper
 
         self.win = layer_window(app, "winshell-taskbar", LS.Layer.TOP,
                                 anchors=(LS.Edge.BOTTOM, LS.Edge.LEFT, LS.Edge.RIGHT), exclusive=48)
@@ -8058,8 +8231,11 @@ class Taskbar:
         # drag an icon to reorder: it follows the pointer inside the taskbar
         # and the others make room right away, like on Windows
         self.drag_gesture(self.app_box, "app")
-        bar.set_center_widget(center)
+        self.bar, self.center = bar, center
+        align_apps(self, self.cfg["align"])
+        shell.start.align(self.cfg["align"])
         bar.set_end_widget(self.build_right())
+        taskbar_menu(bar)
         self.win.set_child(bar)
 
         self.refresh()
@@ -8075,7 +8251,32 @@ class Taskbar:
         cfg.setdefault("pinned", self.default_pinned())
         cfg.setdefault("tray_hidden", [])
         cfg.setdefault("tray_order", [])
+        for key, values in self.OPTIONS.items():        # the first one is the default
+            if cfg.get(key) not in values:
+                cfg[key] = values[0]
         return cfg
+
+    # Taskbar settings (TaskbarSettings)
+    OPTIONS = {"align": ("center", "left"), "seconds": (True, False), "clock": ("24", "12"),
+               "peek": (True, False)}
+
+    def set_option(self, key, value):
+        if self.cfg[key] == value:
+            return
+        self.cfg[key] = value
+        self.save_config()
+        bars = [self] + list(self.shell.secondaries.values())
+        if key == "align":
+            self.shell.preview.hide()           # it hung over the icon's old place
+            for bar in bars:
+                align_apps(bar, value)
+            self.shell.start.align(value)
+        elif key == "peek":                     # off: the clock moves to the very right
+            for bar in bars:
+                bar.peek_btn.set_visible(value)
+        else:
+            for bar in bars:
+                self.show_time(bar)
 
     def save_config(self):
         try:
@@ -8094,7 +8295,11 @@ class Taskbar:
         return None if key.startswith("class:") else self.apps.by_id(key)
 
     def refresh(self):
-        clients = hypr_json("clients") or []
+        every = hypr_json("clients") or []
+        clients = [c for c in every if not is_helper(c)]
+        # (an app's window may get its title only after it appeared: then
+        # look again, see watch_events_once)
+        self.helpers = {c.get("address") for c in every} - {c.get("address") for c in clients}
         active = hypr_json("activewindow") or {}
         cur = current_desktop()
         groups = {}
@@ -8109,8 +8314,9 @@ class Taskbar:
             groups.setdefault(self.key_for(c), []).append(c)
         self.groups = groups
         aws = (active.get("workspace") or {}).get("name", "")
-        self.active_key = (self.key_for(active) if active.get("address") and not aws.startswith("special:")
-                           else None)
+        if not active.get("address") or not is_helper(active):      # else: still the app it belongs to
+            self.active_key = (self.key_for(active) if active.get("address") and not aws.startswith("special:")
+                               else None)
         for k in groups:
             if k not in self.order:
                 self.order.append(k)
@@ -8120,7 +8326,7 @@ class Taskbar:
             for k in keys:
                 if k not in self.buttons:
                     self.buttons[k] = self.make_app_button(k)
-            self.app_box.set_items([self.buttons[k] for k in keys])
+            self.app_box.set_items([self.buttons[k] for k in keys], animate=True)
             self.shown = keys
         for k in keys:
             b, wins = self.buttons[k], groups.get(k, [])
@@ -8147,7 +8353,7 @@ class Taskbar:
                 cls = key.split(":", 1)[-1]
                 pid = next((c.get("pid") for c in self.groups.get(key, [])), None)
                 own = lambda: steam_game_gicon(cls) or x11_window_icon(cls, pid)
-                gicon = own() or Gio.ThemedIcon.new_from_names([cls, cls.lower(), "application-x-executable"])
+                gicon = own() or Gio.ThemedIcon.new_from_names([cls, cls.lower(), DEFAULT_ICON])
             img = Gtk.Image.new_from_gicon(gicon)
             img.set_pixel_size(24)
             if own and isinstance(gicon, Gio.ThemedIcon):
@@ -8415,32 +8621,43 @@ class Taskbar:
                                        Gtk.EventControllerScrollFlags.DISCRETE)
         sc.connect("scroll", self.on_volume_scroll)
         self.quick_btn.add_controller(sc)
-        self.net_speed, self.speed_timer, self.speed_last = "", 0, None
-        hover = Gtk.EventControllerMotion()
-        hover.connect("enter", self.speed_start)
-        hover.connect("leave", self.speed_stop)
-        self.quick_btn.add_controller(hover)
         right.append(self.quick_btn)
-        self.status = {}
         for what in ("net", "vol", "bat"):
             threading.Thread(target=self.watch_status, args=(what,), daemon=True).start()
 
         self.clock_lbl = Gtk.Label(justify=Gtk.Justification.RIGHT, xalign=1.0)
         self.clock_lbl.add_css_class("tb-clock-text")
-        right.append(button(clock_with_dnd(self), "tb-clock", on_click=lambda: (self.shell.flyouts_on(None),
-                                                                                 self.shell.calendar.toggle())))
+        self.clock_btn = button(clock_with_dnd(self), "tb-clock", on_click=lambda: (self.shell.flyouts_on(None),
+                                                                                    self.shell.calendar.toggle()))
+        right.append(self.clock_btn)
         self.tick()
 
-        right.append(button(Gtk.Box(), "tb-peek", on_click=lambda: hypr_eval("ShowDesktop()")))   # like Win + D
+        self.peek_btn = button(Gtk.Box(), "tb-peek", tooltip="Show desktop",
+                               on_click=lambda: hypr_eval("ShowDesktop()"))     # like Win + D
+        self.peek_btn.set_visible(self.cfg["peek"])
+        right.append(self.peek_btn)
         return right
 
     def tick(self):
         now = GLib.DateTime.new_now_local()
-        self.clock_lbl.set_text(now.format("%H:%M:%S\n%d.%m.%Y"))
-        for other in getattr(self.shell, "secondaries", {}).values():
-            other.clock_lbl.set_text(self.clock_lbl.get_text())
+        for bar in [self] + list(getattr(self.shell, "secondaries", {}).values()):
+            self.show_time(bar)
         GLib.timeout_add(1000 - now.get_microsecond() // 1000 + 5, self.tick)
         return False
+
+    def show_time(self, bar):
+        """The clock of a taskbar, as chosen in Taskbar settings; resting on
+        it shows the whole date, like Windows."""
+        now = GLib.DateTime.new_now_local()
+        sec = ":%S" if self.cfg["seconds"] else ""
+        if self.cfg["clock"] == "12":           # (%p is lower case or empty in some locales)
+            text = now.format(f"%-I:%M{sec}") + (" AM" if now.get_hour() < 12 else " PM")
+        else:
+            text = now.format(f"%H:%M{sec}")
+        bar.clock_lbl.set_text(text + now.format("\n%d.%m.%Y"))
+        date = now.format("%A, %B %-d, %Y")
+        if bar.clock_btn.get_tooltip_text() != date:
+            bar.clock_btn.set_tooltip_text(date)
 
     def on_volume_scroll(self, _c, _dx, dy):
         step = "2%+" if dy < 0 else "2%-"
@@ -8482,25 +8699,9 @@ class Taskbar:
         img.set_visible(bool(name))
         if name:
             img.set_from_icon_name(name)
-        self.status[what] = (data.get("tooltip") or "").replace("\\n", "\n")
-        self.update_quick_tooltip()
+        # like Windows: each icon tells about itself only
+        img.set_tooltip_text((data.get("tooltip") or "").replace("\\n", "\n") or None)
         return False
-
-    def update_quick_tooltip(self):
-        lines = [self.status.get("net"), self.net_speed, self.status.get("vol"), self.status.get("bat")]
-        self.quick_btn.set_tooltip_text("\n".join(t for t in lines if t))
-
-    # the link speed in the tooltip ("Link speed: 866 Mbit/s", "1 Gbit/s"):
-    # looked up while the pointer is on the Wi-Fi / volume / battery button
-    def speed_start(self, *_):
-        if not self.speed_timer:
-            self.speed_sample()
-            self.speed_timer = GLib.timeout_add(3000, self.speed_sample)
-
-    def speed_stop(self, *_):
-        if self.speed_timer:
-            GLib.source_remove(self.speed_timer)
-            self.speed_timer = 0
 
     @staticmethod
     def fmt_link(mbit):
@@ -8539,13 +8740,6 @@ class Taskbar:
             if m:
                 return cls.fmt_link(float(m.group(1)))
         return None
-
-    def speed_sample(self):
-        def done(speed):
-            self.net_speed = f"Link speed: {speed}" if speed else ""
-            self.update_quick_tooltip()
-        bg(self.link_speed, done)
-        return True
 
     # ── tray ──
     def tray_changed(self):
@@ -8850,29 +9044,69 @@ class Taskbar:
         slide_in(self.ov_panel)
         self.ov_win.present()
         self.tray_arrow.add_css_class("open")
+        self.tray_arrow.set_tooltip_text("Hide")
 
     def close_overflow(self):
         if not getattr(self, "ov_win", None) or not self.ov_win.get_visible():
             return
         self.ov_win.set_visible(False)
         self.tray_arrow.remove_css_class("open")
+        self.tray_arrow.set_tooltip_text("Show hidden icons")
         if self.shell.qs.backdrop_for == "tray":
             self.shell.qs.catcher_for(None)
 
 
-def popup_menu(anchor, items):
-    """Small Windows-style context menu above a taskbar button."""
+def popup_menu(anchor, items, x=None):
+    """Small Windows-style context menu above a taskbar button – or above
+    the pointer at x in `anchor`. items: (text, function[, icon])."""
     pop = Gtk.Popover(has_arrow=False, position=Gtk.PositionType.TOP)
     pop.add_css_class("tray-menu")
     box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
-    for text, fn in items:
-        b = button(label(text, xalign=0.0), "tray-menu-item")
+    for text, fn, *ic in items:
+        child = label(text, xalign=0.0)
+        if ic:
+            row = Gtk.Box(spacing=12)
+            row.append(icon(ic[0], 16))
+            row.append(child)
+            child = row
+        b = button(child, "tray-menu-item")
         b.connect("clicked", lambda _b, f=fn: (pop.popdown(), f()))
         box.append(b)
     pop.set_child(box)
     pop.set_parent(anchor)
+    if x is not None:
+        rect = Gdk.Rectangle()
+        rect.x, rect.y, rect.width, rect.height = int(x), 0, 1, 1
+        pop.set_pointing_to(rect)
     pop.connect("closed", lambda p: GLib.idle_add(lambda: p.unparent() and False))
     pop.popup()
+
+
+def taskbar_menu(bar):
+    """Right click on an empty part of the taskbar, like Windows 11: Task
+    Manager and Taskbar settings. (Its buttons have menus of their own.)"""
+    def released(_g, _n, x, y):
+        w = bar.pick(x, y, Gtk.PickFlags.DEFAULT)
+        while w is not None and w is not bar:
+            if isinstance(w, (Gtk.Button, Gtk.Popover)):
+                return
+            w = w.get_parent()
+        if w is None:                           # let go outside the taskbar
+            return
+        popup_menu(bar, [("Task Manager", lambda: spawn(TASK_MANAGER), "win11-activity"),
+                         ("Taskbar settings", lambda: SHELL.taskbar_settings.show(), "win11-settings")], x)
+    g = Gtk.GestureClick(button=Gdk.BUTTON_SECONDARY)
+    g.connect("released", released)
+    bar.add_controller(g)
+
+
+def align_apps(bar, where):
+    """Start and the apps of a taskbar: in the middle or on the left."""
+    left = where == "left"
+    bar.bar.set_start_widget(None)
+    bar.bar.set_center_widget(None)
+    (bar.bar.set_start_widget if left else bar.bar.set_center_widget)(bar.center)
+    (bar.center.add_css_class if left else bar.center.remove_css_class)("tb-left")
 
 
 # ── application ──────────────────────────────────────────────────────────
@@ -8935,6 +9169,7 @@ class WinShell(Gtk.Application):
         self.thispc = thispc.ThisPC()
         self.display_settings = DisplaySettings(self, self)
         self.mouse_settings = MouseSettings(self, self)
+        self.taskbar_settings = TaskbarSettings(self, self)
         self.project = ProjectMenu(self, self)
 
         if os.path.exists(FIFO) and not os.path.isfile(FIFO):
@@ -9015,7 +9250,7 @@ class WinShell(Gtk.Application):
             if len(app) >= 3 and (app in cls or cls in app.replace(" ", "")):
                 return 1
             return 0
-        wins = [c for c in hypr_json("clients") or [] if c.get("mapped") and c.get("address")]
+        wins = [c for c in app_windows() if c.get("mapped") and c.get("address")]
         best = max((score(c) for c in wins), default=0)
         if not best:
             return

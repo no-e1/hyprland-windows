@@ -144,6 +144,10 @@ hl.config({
 ---------------------------------------------------------------------
 hl.curve("winOut",  { type = "bezier", points = { {0.1, 0.9},  {0.1, 1}  } })
 hl.curve("winIn",   { type = "bezier", points = { {0.4, 0},    {1, 0.6}  } })
+-- closing, like Windows: shrinks from the first frame on while it fades (with
+-- winIn it had faded away before it got any smaller: it just vanished)
+hl.curve("winClose",  { type = "bezier", points = { {0.2, 0.5}, {0.4, 1} } })
+hl.curve("fadeClose", { type = "bezier", points = { {0.4, 0.1}, {0.6, 1} } })
 hl.curve("smooth",  { type = "bezier", points = { {0.25, 1},   {0.5, 1}  } })
 hl.curve("linear",  { type = "bezier", points = { {0, 0},      {1, 1}    } })
 hl.curve("soft",    { type = "spring", mass = 1, stiffness = 260, damping = 26 })
@@ -158,11 +162,11 @@ hl.curve("panelOut", { type = "bezier", points = { {0.4, 0.1}, {0.7, 0.6} } })
 hl.animation({ leaf = "global",        enabled = true, speed = 8,   bezier = "smooth" })
 hl.animation({ leaf = "windows",       enabled = true, speed = 4,   spring = "soft" })
 hl.animation({ leaf = "windowsIn",     enabled = true, speed = 2.2, bezier = "winOut", style = "popin 92%" })
-hl.animation({ leaf = "windowsOut",    enabled = true, speed = 2,   bezier = "winIn",  style = "popin 94%" })
+hl.animation({ leaf = "windowsOut",    enabled = true, speed = 2.5, bezier = "winClose", style = "popin 82%" })
 hl.animation({ leaf = "windowsMove",   enabled = true, speed = 3.5, spring = "soft" })
 hl.animation({ leaf = "border",        enabled = true, speed = 4,   bezier = "smooth" })
 hl.animation({ leaf = "fadeIn",        enabled = true, speed = 1.8, bezier = "smooth" })
-hl.animation({ leaf = "fadeOut",       enabled = true, speed = 2,   bezier = "linear" })
+hl.animation({ leaf = "fadeOut",       enabled = true, speed = 2.5, bezier = "fadeClose" })
 hl.animation({ leaf = "fade",          enabled = true, speed = 3,   bezier = "smooth" })
 -- window opacity changes: only "show desktop" uses them – instant, winshell
 -- animates pictures of the windows instead

@@ -355,6 +355,9 @@ save("palette", f'<path d="M12 3.5a8.5 8.5 0 1 0 0 17c1.4 0 2-1 1.5-2.1-.6-1.2.2
                 f'<circle cx="10.5" cy="7.5" r="1.1" fill="{W}"/><circle cx="14.75" cy="7.75" r="1.1" fill="{W}"/>')
 save("activity", f'<path d="M3.5 12.5h3.75l2.5-6.5 4.5 12 2.5-5.5h3.75" {st}/>')
 save("code", f'<path d="M8.5 7.5L4 12l4.5 4.5M15.5 7.5L20 12l-4.5 4.5M13.25 5.5l-2.5 13" {st}/>')
+# the taskbar (Win + I → Taskbar): a screen with the bar at its bottom
+save("taskbar", f'<rect x="3" y="4.5" width="18" height="15" rx="2.25" {st}/><path d="M3 15h18" {st}/>'
+                f'<path d="M9.25 17.3h.01M12 17.3h.01M14.75 17.3h.01" stroke="{W}" stroke-width="1.6"/>')
 save("window", f'<rect x="3.75" y="5" width="16.5" height="14" rx="2" {st}/><path d="M3.75 9h16.5" {st}/>')
 save("lock", f'<rect x="5" y="10.5" width="14" height="10" rx="2" {st}/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3" {st}/>')
 # power: open ring (gap at the top) + short stem, like Segoe Fluent "PowerButton"

@@ -84,7 +84,7 @@ class TrayItem:
         if pixmaps:
             sharp = discord_texture(self.props.get("Id"), pixmaps, size)
             return sharp or pixmap_texture(pixmaps, size * 2)
-        return name or "application-x-executable"
+        return name or "win11-settings-app"
 
 
 def screen_scale():

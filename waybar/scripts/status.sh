@@ -7,14 +7,18 @@
 json() { printf '{"text":" ","class":"%s","tooltip":"%s"}\n' "$1" "$2"; }
 
 net() {
-    local eth wifi sig ssid lvl inet
-    eth=$(nmcli -t -f TYPE,STATE dev 2>/dev/null | grep -c '^ethernet:connected$')
+    local eth name wifi sig ssid lvl inet
+    eth=$(nmcli -t -f TYPE,STATE,CONNECTION dev 2>/dev/null | grep -m1 '^ethernet:connected:')
     wifi=$(nmcli -t -f ACTIVE,SIGNAL,SSID dev wifi list --rescan no 2>/dev/null | grep '^yes:' | head -n1)
     # NetworkManager checks by itself whether the internet is really reachable
     # (full / limited / portal / none) and reports changes on "nmcli monitor"
     inet=$(nmcli -t networking connectivity 2>/dev/null)
-    if [ "$eth" -gt 0 ]; then
-        json ethernet "Ethernet\\nInternet access"
+    if [ -n "$eth" ]; then
+        name=$(cut -d: -f3- <<<"$eth" | sed 's/\\:/:/g; s/["\\]//g')
+        case "$inet" in
+            none|limited|portal) json ethernet "$name\\nNo internet access" ;;
+            *)                   json ethernet "$name\\nInternet access" ;;
+        esac
     elif [ -e "${XDG_RUNTIME_DIR:-/tmp}/winshell-airplane.json" ] && [ -z "$wifi" ]; then
         # airplane mode (switched on in quick settings): the plane, like Windows
         json airplane "Airplane mode"
@@ -25,24 +29,31 @@ net() {
             json "wifi-$lvl" "$ssid\\nInternet access"
         else
             # connected to the Wi-Fi, but no way out (like Windows: Wi-Fi with a badge)
-            json wifi-noinet "$ssid\\nNo internet"
+            json wifi-noinet "$ssid\\nNo internet access"
         fi
     else
         # neither Wi-Fi nor cable: Windows' globe with a "no" sign
-        json no-internet "Not connected\\nNo internet"
+        json no-internet "Not connected\\nNo connections are available"
     fi
 }
 
 vol() {
-    local out v
+    local out v name
     out=$(wpctl get-volume @DEFAULT_AUDIO_SINK@ 2>/dev/null)
     v=$(awk '{printf "%d", $2 * 100 + 0.5}' <<<"$out")
+    # which speakers, like Windows: "Speakers (Realtek Audio): 40%"
+    name=$(wpctl inspect @DEFAULT_AUDIO_SINK@ 2>/dev/null | awk -F' = ' '
+        { gsub(/^"|"$/, "", $2) }
+        /node\.description/ { d = $2 }
+        /device\.api/ { bt = ($2 ~ /bluez/) }
+        END { sub(/ (Analog|Digital) (Stereo|Surround).*$| Speakers?$/, "", d); gsub(/["\\]/, "", d)
+              printf "%s%s", bt ? "Headphones" : "Speakers", d == "" ? "" : " (" d ")" }')
     if [[ "$out" == *MUTED* ]]; then
-        json mute "Speakers: muted"
+        json mute "$name: Muted"
     elif [ "${v:-0}" -eq 0 ]; then          # 0 % is not muted (like Windows)
-        json vol-0 "Speakers: 0%"
+        json vol-0 "$name: 0%"
     else
-        json "vol-$(( v < 34 ? 1 : v < 67 ? 2 : 3 ))" "Speakers: $v%"
+        json "vol-$(( v < 34 ? 1 : v < 67 ? 2 : 3 ))" "$name: $v%"
     fi
 }
 
@@ -52,9 +63,9 @@ bat() {
     cap=$(cat "$b/capacity"); st=$(cat "$b/status")
     cls="bat-$(( (cap + 5) / 10 * 10 ))"
     case "$st" in
-        Charging)      cls="$cls-charging"; tip="Battery: $cap% (charging)" ;;
-        Full|"Not charging") cls="$cls-plugged"; tip="Battery: $cap% (plugged in)" ;;
-        *)             tip="Battery: $cap% remaining"
+        Charging)      cls="$cls-charging"; tip="Battery status: $cap% available (plugged in)" ;;
+        Full|"Not charging") cls="$cls-plugged"; tip="Battery status: $([ "$cap" -ge 100 ] && echo "fully charged (100%)" || echo "$cap% available (plugged in)")" ;;
+        *)             tip="Battery status: $cap% remaining"
                        # by the real level (the fill is rounded to 10 %):
                        # orange below 30 %, red at 15 % and less
                        if [ "$cap" -le 15 ]; then cls="$cls-crit"

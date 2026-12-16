@@ -759,6 +759,19 @@ button.menu-item:hover { background: rgba(255, 255, 255, 0.06); }
 .cal-nav { padding: 12px 12px 0 22px; }
 .cal-month { font-size: 13px; font-weight: 600; }
 
+/* ── Tooltips like Windows 11: dark, thin light edge, 4 px corners ── */
+tooltip, tooltip.background {
+    background: rgb(44, 44, 44);
+    color: #ffffff;
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    border-radius: 4px;
+    padding: 0;
+    box-shadow: 0 4px 8px rgba(0, 0, 0, 0.26);
+}
+tooltip > box { padding: 6px 9px 7px 9px; min-height: 0; border: none; background: transparent; }
+tooltip label { font-size: 12px; text-shadow: none; padding: 0; margin: 0; }
+.taskbar tooltip label { text-shadow: none; }
+
 /* ── Taskbar (replaces Waybar) ───────────────────────────────────── */
 window.taskbar-window { background: transparent; }
 .taskbar { min-height: 48px; font-size: 12px; }
@@ -785,6 +798,8 @@ button.tb-start { min-width: 40px; }
 button.tb-start.open { background: rgba(255, 255, 255, 0.08); }
 button.tb-start:active .start-logo,
 button.tb-start.pressing .start-logo { transform: scale(0.88); }
+
+.tb-left { margin-left: 6px; }          /* Taskbar settings: aligned left */
 
 /* app buttons with the "running" dash; the active app gets a wide blue one */
 button.tb-app { min-width: 24px; padding: 0 8px; }   /* min-width excludes padding: 40 px in all */

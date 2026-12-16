@@ -9,7 +9,8 @@ mostly drawn by **winshell**, a GTK4 + layer-shell daemon in `hypr/winshell`.
 - **Taskbar**: centered start button and pinned/running apps (drag to
   reorder, previews on hover), system tray, Wi-Fi / volume / battery,
   clock and notifications; on every screen (the extra ones get start,
-  apps and the clock)
+  apps and the clock); right click for Task Manager and Taskbar settings
+  (icons left or centered, show desktop button, seconds, 12 or 24-hour clock)
 - **Start menu** (Windows key): all apps A–Z, search for apps and the files
   and folders in your home folder, power and sign-out menu
 - **Flyouts**: quick settings (Wi-Fi, Bluetooth, airplane mode, do not
