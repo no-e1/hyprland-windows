@@ -977,6 +977,19 @@ button.tray-menu-item:disabled { color: rgba(255, 255, 255, 0.4); }
 }
 .clip-card:hover { background: rgba(255, 255, 255, 0.09); }
 .clip-card.selected { border-color: rgba(76, 194, 255, 0.85); }
+/* "Clear all": out to the right, one after the other (ClipboardPanel.clear_all) */
+.clip-card.leaving {
+    opacity: 0;
+    transform: translateX(380px);
+    transition: transform 200ms cubic-bezier(0.4, 0, 1, 1), opacity 200ms ease-in;
+}
+.clip-card.leaving.leaving-1 { transition-delay: 35ms; }
+.clip-card.leaving.leaving-2 { transition-delay: 70ms; }
+.clip-card.leaving.leaving-3 { transition-delay: 105ms; }
+.clip-card.leaving.leaving-4 { transition-delay: 140ms; }
+.clip-card.leaving.leaving-5 { transition-delay: 175ms; }
+.clip-card.leaving.leaving-6 { transition-delay: 210ms; }
+.clip-card.leaving.leaving-7 { transition-delay: 245ms; }
 .clip-text { font-size: 13px; }
 .clip-card button.clip-del { opacity: 0; transition: opacity 120ms; }
 .clip-card:hover button.clip-del, .clip-card.selected button.clip-del { opacity: 1; }

@@ -3729,18 +3729,23 @@ class CalendarFlyout:
         month.append(grid)
         self.month_box = month
         self.body = Gtk.Revealer(transition_type=Gtk.RevealerTransitionType.SLIDE_UP,
-                                 transition_duration=200, reveal_child=not self.folded)
+                                 transition_duration=self.FOLD_MS, reveal_child=not self.folded)
         self.body.set_child(month)
-        self.body.connect("notify::child-revealed", lambda *_: self.folded_done())
         panel.append(self.body)
-        self.win.set_child(panel)
-
+        # the window always is as tall as the unfolded calendar, only the
+        # panel at its bottom folds: Hyprland animates every new size of a
+        # layer surface by itself, the calendar lagged behind and got squashed
+        self.room = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        panel.set_vexpand(True)
+        panel.set_valign(Gtk.Align.END)
+        self.room.append(panel)
+        self.room.set_size_request(-1, ncplace.load().get("full", -1))
+        self.win.set_child(self.room)
 
         # The notification center above the calendar can have the keyboard
         # (it opens a moment later); when it closes – Escape, a click
         # outside – the calendar closes with it.
         self.nc_open = False
-        self.nc_empty = None                # notifications there? (panel size)
         threading.Thread(target=self.watch_notification_center, daemon=True).start()
 
     def watch_notification_center(self):
@@ -3758,18 +3763,6 @@ class CalendarFlyout:
                     dnd = bool(info.get("dnd"))
                     if dnd != getattr(self.shell, "dnd_on", None):
                         GLib.idle_add(self.shell.show_dnd, dnd)
-                    empty = not info.get("count")
-                    if empty != self.nc_empty:
-                        # nothing to show: smaller panel; something arrived: full size
-                        if empty and self.nc_empty is not None:
-                            # "Clear all" / the last one closed: let swaync's
-                            # slide-out play first – reloading its config
-                            # rebuilds the panel and cut the animation off
-                            # (a new one meanwhile: the next line sets it back)
-                            time.sleep(0.45)
-                        self.nc_empty = empty
-                        ncplace.save(empty=empty)
-                        ncplace.sync()
                     if self.nc_open and not visible and not getattr(self, "nc_moving", False):
                         GLib.idle_add(lambda: self.hide() and False)
                     self.nc_open = visible
@@ -3778,6 +3771,7 @@ class CalendarFlyout:
             time.sleep(2)            # swaync restarted or not running yet
 
     MIN_HEIGHT = 40             # px; anything smaller is a bogus measurement
+    FOLD_MS = 260               # as swaync's resize (tools/swaync-winshell.patch: RESIZE_US)
 
     # ── fold the month away (the arrow in the header), like Windows ──
     def toggle_fold(self):
@@ -3785,9 +3779,12 @@ class CalendarFlyout:
         ncplace.save(folded=self.folded)
         self.fold_img.set_from_icon_name("win11-chevron-up" if self.folded else "win11-chevron-down")
         (self.head_box.add_css_class if self.folded else self.head_box.remove_css_class)("folded")
-        # the notification center moves right away, together with the month
-        self.place_notifications(self.height(open_=not self.folded))
-        self.body.set_reveal_child(not self.folded)
+        # the notification center grows into the room of the month (or gives
+        # it back): the month starts once swaync has the new size, so both
+        # edges move together and never overlap
+        self.place_notifications(self.height(open_=not self.folded),
+                                 lambda: self.body.set_reveal_child(not self.folded))
+        self.take_clicks()
 
     def height(self, open_):
         """How tall the calendar is folded / unfolded."""
@@ -3796,53 +3793,47 @@ class CalendarFlyout:
         month = self.month_box.measure(Gtk.Orientation.VERTICAL, -1)[1]
         return whole - body + (month if open_ else 0)
 
-    def folded_done(self):
-        if self.body.get_child_revealed() == (not self.folded):
-            self.win.set_default_size(1, 1)         # a layer surface doesn't shrink by itself
-            self.win.queue_resize()
+    def take_clicks(self):
+        """Only the panel takes clicks: above the folded one the window is
+        empty and lies over the notification center."""
+        import cairo
+        surf = self.win.get_surface()
+        if surf:
+            full, h = self.height(True), self.height(not self.folded)
+            surf.set_input_region(cairo.Region(cairo.RectangleInt(0, full - h, 10000, h)))
 
-    def place_notifications(self, height):
-        if not self.win.get_mapped() or height < self.MIN_HEIGHT:
-            return                                  # not measurable yet: keep the last good place
-        if height == getattr(self, "placed_for", None):
+    def measured(self):
+        """The window is up, its heights can be measured (before its first
+        showing the calendar reported a far too small one)."""
+        if not self.visible:
+            return False
+        full = self.height(True)
+        if full >= self.MIN_HEIGHT and full != self.room.get_size_request()[1]:
+            self.room.set_size_request(-1, full)
+            ncplace.save(full=full)
+        self.take_clicks()
+        self.place_notifications(self.height(open_=not self.folded))
+        return False
+
+    def place_notifications(self, height, then=None):
+        """Size the notification center for a calendar of this height; it
+        glides there while it is open. then: called once swaync knows."""
+        if (not self.win.get_mapped() or height < self.MIN_HEIGHT      # not measurable yet: keep the last good place
+                or height == self.placed_for):
+            if then:
+                then()
             return
         self.placed_for = height
         ncplace.save(height=height)
-        if not self.visible:
-            bg(ncplace.sync)
-            return
-        # swaync takes a new place only with a reload and only once it is
-        # opened again; it can't move while open. So while the calendar
-        # folds (200 ms) it fades out where it was and fades back in at its
-        # new place once the calendar has arrived – no jump, no hanging in
-        # the air. (The reload sometimes closes it by itself: expected, the
-        # calendar stays open.)
+        # (the reload may close the notification center for a moment:
+        # expected, the calendar stays open)
         self.nc_moving = True
-        self.nc_anim("fade")
-        self.notification_center(False)
-        bg(ncplace.sync)
-        GLib.timeout_add(self.body.get_transition_duration() + 20, self.nc_reopen)
 
-    @staticmethod
-    def nc_anim(style):
-        """Hyprland's animation of the notification center (hyprland.lua
-        rule "slide-swaync-cc"): "slide right" normally, "fade" while it moves."""
-        hypr_eval('hl.layer_rule({ name = "slide-swaync-cc", match = { namespace = '
-                  f'"^swaync-control-center$" }}, animation = "{style}" }})')
-
-    def nc_reopen(self):
-        if self.visible:
-            self.notification_center(True)
-            # the keyboard back to the calendar (Escape closes both)
-            GLib.timeout_add(40, lambda: self.visible and LS.set_keyboard_mode(
-                self.win, LS.KeyboardMode.EXCLUSIVE) and False)
-
-        def done():
+        def synced(_r):
             self.nc_moving = False
-            self.nc_anim("slide right")
-            return False
-        GLib.timeout_add(450, done)
-        return False
+            if then:
+                then()
+        bg(ncplace.sync, synced)
 
     def shift(self, months):
         """The arrows: the previous / next month glides into view."""
@@ -3881,14 +3872,12 @@ class CalendarFlyout:
         if not (self.visible and getattr(self, "waiting_nc", False)):
             return False
         self.waiting_nc = False
-        # measured once the window is up: before its first showing the
-        # calendar reported a far too small height, and the notification
-        # center was placed over it
-        GLib.timeout_add(60, lambda: self.visible and self.place_notifications(
-            self.height(open_=not self.folded)) and False)
+        GLib.timeout_add(60, self.measured)
         # take the keyboard (after swaync opened) so Escape closes both
         LS.set_keyboard_mode(self.win, LS.KeyboardMode.EXCLUSIVE)
         self.win.present()
+        # the screen's height may have changed since (other scale or mode)
+        bg(lambda: ncplace.sync(only_changed=True))
         return False
 
     def hide(self):
@@ -6327,7 +6316,9 @@ class ClipboardPanel:
         panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         panel.add_css_class("clip")
         panel.add_css_class("flyout")
+        panel.set_valign(Gtk.Align.END)     # shrinks towards the taskbar (clear_all)
         self.panel = panel
+        self.clearing = 0                   # timeout of the "Clear all" animation
         head = Gtk.Box()
         head.add_css_class("clip-head")
         head.append(label("Clipboard", "clip-title"))
@@ -6378,6 +6369,7 @@ class ClipboardPanel:
         self.shell.qs.catcher_for(None)
 
     def build(self):
+        self.stop_clearing()
         clear(self.list)
         self.rows = []
         for e in self.entries():
@@ -6412,6 +6404,7 @@ class ClipboardPanel:
             self.rows.append(card)
         self.empty.set_visible(not self.rows)
         self.scroll.set_visible(bool(self.rows))
+        self.win.set_default_size(-1, -1)   # a layer surface doesn't shrink by itself
         self.sel = 0
         self.mark()
 
@@ -6476,7 +6469,52 @@ class ClipboardPanel:
             except OSError:
                 pass
         self.write([])
-        self.build()
+        if not self.rows:                   # empty already, or still clearing
+            return
+        # the cards in view slide out to the right one after the other, then
+        # the panel shrinks to the "Nothing here yet" text, which fades in
+        cards, self.rows = self.rows, []    # no keys on the leaving cards …
+        self.list.set_can_target(False)     # … and no clicks
+        height, n = self.scroll.get_height(), 0
+        for card in cards:
+            ok, box = card.compute_bounds(self.scroll)
+            if ok and box.get_y() < height and box.get_y() + box.get_height() > 0:
+                card.add_css_class(f"leaving-{min(n, 7)}")
+                card.add_css_class("leaving")
+                n += 1
+        self.clearing = GLib.timeout_add(self.CARD_MS + self.STAGGER_MS * min(max(n - 1, 0), 7),
+                                         self.cleared, height)
+
+    CARD_MS, STAGGER_MS = 200, 35           # as in style.css (.clip-card.leaving)
+
+    def cleared(self, height):
+        """All cards are out: shrink from the list's height to the empty text."""
+        self.clearing = 0
+        clear(self.list)
+        self.scroll.set_visible(False)
+        self.empty.set_opacity(0)
+        self.empty.set_visible(True)
+        end = self.empty.measure(Gtk.Orientation.VERTICAL, -1)[1]
+
+        def step(v):
+            self.empty.set_size_request(-1, round(v))
+            self.empty.set_opacity(1.0 if v == end else abs(v - height) / max(1, abs(end - height)))
+            if v == end:
+                self.stop_clearing()
+        tween(self.empty, height, end, step, ms=220)
+        return False
+
+    def stop_clearing(self):
+        """The animation is over, or cut short (closed and opened again)."""
+        if self.clearing:
+            GLib.source_remove(self.clearing)
+            self.clearing = 0
+        if getattr(self.empty, "_tween", 0):
+            self.empty.remove_tick_callback(self.empty._tween)
+            self.empty._tween = 0
+        self.empty.set_size_request(-1, -1)
+        self.empty.set_opacity(1)
+        self.list.set_can_target(True)
 
 
 class SettingsMenu:

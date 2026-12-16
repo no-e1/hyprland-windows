@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Where the notification center (swaync) sits: right above the calendar,
-like Windows 11. The calendar can be folded up (its arrow), then the
-notification center moves down with it.
+like Windows 11, and from there up to the top of the screen. The calendar
+can be folded up (its arrow), then the notification center gets its room.
 
 swaync is started with a copy of swaync/config.json (scripts/swaync.sh)
-that has the right bottom margin; winshell writes a new copy whenever the
+that has the right height and margin; winshell writes a new copy whenever the
 calendar folds and tells swaync to reload it.
 """
 import json
@@ -23,7 +23,7 @@ STATE = os.path.join(os.environ.get("XDG_STATE_HOME", os.path.expanduser("~/.loc
 GAP = 12                    # between the panels and to the taskbar
 TASKBAR = 48                # px, winshell's taskbar at the bottom
 _SYNC = threading.Lock()
-EMPTY_HEIGHT = 200          # no notifications: a smaller panel (like Windows)
+MIN_HEIGHT = 200            # of the notification center, on a very low screen
 
 
 def load():
@@ -77,8 +77,8 @@ def screen_height():
 
 
 def write(calendar_height=None):
-    """Write swaync's config for a calendar that is `calendar_height` px tall
-    (and a smaller panel while there are no notifications)."""
+    """Write swaync's config for a calendar that is `calendar_height` px tall:
+    the notification center fills the rest of the screen's height."""
     st = load()
     if calendar_height is None:
         calendar_height = st.get("height", 399)
@@ -86,19 +86,17 @@ def write(calendar_height=None):
         calendar_height = 399               # bogus value: assume the unfolded calendar
     with open(SRC) as f:
         cfg = json.load(f)
-    if st.get("empty", True):
-        cfg["control-center-height"] = EMPTY_HEIGHT
     out = output_name()
     if out:                                 # several screens: the main one / the calendar's
         cfg["control-center-preferred-output"] = out
         cfg["notification-window-preferred-output"] = out
     # Anchored at the top (then new notifications are listed at the top,
-    # like Windows), pushed down so its bottom edge sits above the calendar.
+    # like Windows), as tall as there is room above the calendar.
     free = screen_height()
     if free:
         cfg["control-center-positionY"] = "top"
-        cfg["control-center-margin-top"] = max(GAP, free - GAP - int(calendar_height) - GAP
-                                               - int(cfg.get("control-center-height", 410)))
+        cfg["control-center-margin-top"] = GAP
+        cfg["control-center-height"] = max(MIN_HEIGHT, free - int(calendar_height) - 3 * GAP)
         cfg["control-center-margin-bottom"] = 0
     else:
         cfg["control-center-positionY"] = "bottom"
@@ -110,13 +108,25 @@ def write(calendar_height=None):
     return DST
 
 
-def sync():
+def read(path):
+    try:
+        with open(path) as f:
+            return f.read()
+    except OSError:
+        return None
+
+
+def sync(only_changed=False):
     """Write the config for the *current* state and make swaync reload it.
     One at a time, each reading the newest state: when the calendar is
     folded and unfolded quickly (or a notification arrives meanwhile), the
-    last state always wins – the panels can never end up overlapping."""
+    last state always wins – the panels can never end up overlapping.
+    only_changed: no reload if the config stays the same."""
     with _SYNC:
+        old = read(DST)
         write()
+        if only_changed and read(DST) == old:
+            return
         try:
             subprocess.run(["swaync-client", "-R"], capture_output=True, timeout=5)
         except (OSError, subprocess.SubprocessError):
