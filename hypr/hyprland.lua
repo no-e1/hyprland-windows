@@ -930,9 +930,16 @@ function SteamFitScale()      -- global: hyprctl eval 'SteamFitScale()' to test
         local wm = w.at and w.size and screen_of(w)
         if w.xwayland and (w.class or ""):lower() == "steam" and w.title == "Steam"
            and wm and wm.scale then
-            if math.abs(wm.scale - sc) < 0.01 then return end
+            local id = w.workspace and w.workspace.id
+            if not id or id <= 0 then return end        -- minimized
             local target
-            for _, m in ipairs(hl.get_monitors() or {}) do
+            local fits = math.abs(wm.scale - sc) < 0.01
+            if fits then
+                -- right screen; is it in that screen's workspace too?
+                if ScreenWorkspace(wm.name, id) == id then return end
+                target = wm
+            end
+            for _, m in ipairs(not fits and hl.get_monitors() or {}) do
                 if m.enabled ~= false and not m.is_mirror and m.width
                    and math.abs(m.scale - sc) < 0.01 and (not target or m.name == name) then
                     target = m
@@ -941,12 +948,26 @@ function SteamFitScale()      -- global: hyprctl eval 'SteamFitScale()' to test
             if not target then return end
             local x, y, ww, hh = work_area(target)
             local sw, sh = math.min(w.size.x, ww), math.min(w.size.y, hh)
+            local nx, ny = x + math.floor((ww - sw) / 2), y + math.floor((hh - sh) / 2)
+            if fits then nx, ny = w.at.x, w.at.y end    -- stays where it is
             local sel = "address:" .. w.address
-            if sw ~= w.size.x or sh ~= w.size.y then
-                hl.dispatch(hl.dsp.window.resize({ x = sw, y = sh, window = sel }))
+            -- into that screen's workspace first: Hyprland counts an X11
+            -- window's real pixels by the scale of its workspace's screen,
+            -- not of the one it lies on. Moved by coordinates only, Steam
+            -- (at 2) got 1.25 as many pixels, stretched: huge and blurry.
+            local want = ScreenWorkspace(target.name, id)
+            if want ~= id then
+                hl.dispatch(hl.dsp.window.move({ workspace = tostring(want), follow = false, window = sel }))
             end
-            hl.dispatch(hl.dsp.window.move({ x = x + math.floor((ww - sw) / 2),
-                                             y = y + math.floor((hh - sh) / 2), window = sel }))
+            -- one pixel less and back: the app is told its new real size
+            -- also when the size on screen stays the same
+            hl.dispatch(hl.dsp.window.resize({ x = sw - 1, y = sh, window = sel }))
+            hl.dispatch(hl.dsp.window.move({ x = nx, y = ny, window = sel }))
+            later(60, function()
+                if not hl.get_window(sel) then return end
+                hl.dispatch(hl.dsp.window.resize({ x = sw, y = sh, window = sel }))
+                hl.dispatch(hl.dsp.window.move({ x = nx, y = ny, window = sel }))
+            end)
             return
         end
     end
@@ -2191,6 +2212,11 @@ local function slot(name)
 end
 
 local function ws_on(name, d) return slot(name) * DESK_STRIDE + d end
+-- the workspace of that screen on the same desktop as workspace id
+function ScreenWorkspace(name, id)
+    local d = desk_of_ws(id)
+    return d and ws_on(name, d) or id
+end
 
 -- every desktop on every screen that is on: a persistent workspace there
 local function sync_rules()
