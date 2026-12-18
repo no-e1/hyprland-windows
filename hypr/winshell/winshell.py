@@ -1057,9 +1057,17 @@ class Switcher:
         if not self.visible:
             self.poll = None
             return False
+        # Until Hyprland has actually handed the keyboard over (it can take a
+        # while – seen up to a second, e.g. coming from LibreOffice), GTK has
+        # no modifier state for this surface and reports "no Alt": that made
+        # the switcher jump to the next window although Alt was still held.
+        # Only a focused switcher can tell; Hyprland's Alt-release bind
+        # (alt_released) covers the time before.
+        if not self.win.is_active():
+            return True
         if not self.alt_down():
             self.poll = None
-            self.commit()
+            self.commit("poll")
             return False
         return True
 
@@ -1084,11 +1092,11 @@ class Switcher:
     def alt_released(self):
         """Hyprland saw Alt go up (see hyprland.lua)."""
         if self.visible and not self.task_view and not self.gesture:
-            self.commit()
+            self.commit("hyprland")
 
     def on_key_released(self, _c, keyval, _code, _state):
         if not self.task_view and not self.gesture and keyval in (Gdk.KEY_Alt_L, Gdk.KEY_Alt_R):
-            self.commit()
+            self.commit("key-release")
 
     # every open window of this desktop (like Windows), minimized ones too –
     # most recent first. Minimized windows count for the desktop they were on.
@@ -1135,6 +1143,7 @@ class Switcher:
             self.build()
             self.sel = self.first_selection(delta)
             self.visible = True
+            self.opened_at = time.monotonic()
             self.update_selection()
             LS.set_keyboard_mode(self.win, LS.KeyboardMode.EXCLUSIVE)
             self.win.present()
@@ -1362,10 +1371,17 @@ class Switcher:
         # switcher collapsed to a thin line)
         self.win.queue_resize()
 
-    def commit(self):
+    def commit(self, why=""):
         if not self.visible:
             return
         target = self.items[self.sel]
+        # a switch right after opening means Alt looked "up" although it was
+        # held (e.g. the keyboard went to another window) – worth a line
+        age = time.monotonic() - getattr(self, "opened_at", 0)
+        if why and age < 0.35:
+            active = (hypr_json("activewindow") or {}).get("class")
+            print(f"winshell: {time.strftime('%H:%M:%S')} switcher closed after {age * 1000:.0f} ms by {why}, "
+                  f"active {active}", file=sys.stderr, flush=True)
         self.visible = False
         # 1. give the keyboard back while still on screen (Hyprland refocuses
         #    the previous window right then), 2. focus the target, 3. hide
