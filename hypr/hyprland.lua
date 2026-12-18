@@ -1612,6 +1612,66 @@ function WinDragEnd()
 end
 WinClamp = function() keep_reachable(hl.get_active_window()) end
 
+-- Steam (X11) draws its own title bar. Dragged by it, Steam asks the window
+-- manager to move it (_NET_WM_MOVERESIZE), which Hyprland 0.57 drops – it
+-- couldn't be moved by mouse. winshell/steam-toasts.py sees that request on
+-- the X11 side and calls SteamMove("start"), and SteamMove("end") once the
+-- mouse button is up; in between the window follows the pointer here, with
+-- snapping and un-maximizing like any other window (WinDragStart/-End).
+local steam_move = nil
+-- moved without Hyprland's move animation (it lagged behind the pointer)
+local function steam_no_anim(addr, on)
+    hl.dispatch(hl.dsp.window.set_prop({ prop = "no_anim", value = on and "1" or "unset",
+                                         window = "address:" .. addr }))
+end
+local function steam_move_stop()
+    local m = steam_move
+    steam_move = nil
+    if m and m.timer then m.timer:set_enabled(false) end
+    if m and hl.get_window("address:" .. m.addr) then steam_no_anim(m.addr, false) end
+    return m
+end
+local function steam_move_tick()
+    local m = steam_move
+    if not m then return end
+    m.ticks = m.ticks + 1
+    local w = hl.get_window("address:" .. m.addr)
+    if not w or m.ticks * 8 > 60000 then        -- gone, or never got an "end"
+        steam_move_stop()
+        WinDragEnd()
+        return
+    end
+    local c = hl.get_cursor_pos()
+    if not c then return end
+    -- got its normal size back (it was maximized / snapped, WinDragStart):
+    -- keep the pointer where drag_moved put it
+    if w.size.x ~= m.size.x or w.size.y ~= m.size.y then
+        m.size = { x = w.size.x, y = w.size.y }
+        m.off.x = c.x - w.at.x
+        return
+    end
+    if saved_geometry[m.addr] or snap_saved[m.addr] then return end   -- not moved yet
+    local nx, ny = math.floor(c.x - m.off.x), math.floor(c.y - m.off.y)
+    if nx ~= w.at.x or ny ~= w.at.y then
+        hl.dispatch(hl.dsp.window.move({ x = nx, y = ny, window = "address:" .. m.addr }))
+    end
+end
+function SteamMove(what)
+    if what == "end" then
+        if steam_move_stop() then WinDragEnd() end
+        return
+    end
+    local w = hl.get_active_window()
+    if not w or not w.xwayland or (w.class or ""):lower() ~= "steam" then return end
+    steam_move_stop()
+    local c = hl.get_cursor_pos() or { x = w.at.x, y = w.at.y }
+    WinDragStart()
+    steam_no_anim(w.address, true)
+    steam_move = { addr = w.address, ticks = 0, size = { x = w.size.x, y = w.size.y },
+                   off = { x = c.x - w.at.x, y = c.y - w.at.y } }
+    steam_move.timer = hl.timer(steam_move_tick, { timeout = 8, type = "repeat" })
+end
+
 hl.on("window.close", function(ev)
     local w = event_window(ev)
     if w then snap_saved[w.address], snapped_to[w.address] = nil, nil end

@@ -9,6 +9,11 @@ in one place and took clicks in another. So this moves them the way Steam
 itself would, on the X11 side (XMoveWindow) – picture and clicks stay
 together (see Toasts for how Steam's own animation is kept smooth).
 
+Also lets Steam's own title bar move its window: dragged by it, Steam asks
+the window manager for the move (_NET_WM_MOVERESIZE, a client message to the
+root window), which Hyprland 0.57 drops. Seen here, hyprland.lua SteamMove
+makes the window follow the pointer until the mouse button is up (Drag).
+
 Runs for the whole session (hyprland.lua autostart). Every toast it sees is
 noted in $XDG_RUNTIME_DIR/steam-toasts.log (name, class, place, size).
 """
@@ -41,6 +46,9 @@ x.XFree.argtypes = [ctypes.c_void_p]
 x.XSetErrorHandler.argtypes = [ctypes.c_void_p]
 x.XConnectionNumber.argtypes = [ctypes.c_void_p]
 x.XPending.argtypes = [ctypes.c_void_p]
+x.XInternAtom.restype = ctypes.c_ulong
+x.XInternAtom.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]
+x.XQueryPointer.argtypes = [ctypes.c_void_p, ctypes.c_ulong] + [ctypes.c_void_p] * 7
 
 
 class XClassHint(ctypes.Structure):
@@ -70,7 +78,8 @@ x.XGetWindowAttributes.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.POINT
 ERROR_HANDLER = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)(lambda d, e: 0)
 
 SubstructureNotifyMask = 1 << 19
-UnmapNotify, MapNotify, ConfigureNotify = 18, 19, 22
+UnmapNotify, MapNotify, ConfigureNotify, ClientMessage = 18, 19, 22, 33
+MOVERESIZE_MOVE, MOVERESIZE_CANCEL = 8, 11
 
 
 def log(msg):
@@ -96,7 +105,10 @@ def screens():
             h = int(geo.split("x")[1].split("/")[0])
             ox, oy = (int(v) for v in geo.split("+")[1:3])
             m = mons.get(name, {})
-            scale = float(m.get("scale", 1))
+            # X11 pixels per logical pixel: 1 when Hyprland scales X11 apps,
+            # the screen's scale with xwayland.force_zero_scaling
+            side = "width" if m.get("transform", 0) % 2 else "height"
+            scale = h / (m[side] / m["scale"]) if m.get(side) else 1.0
             reserved = (m.get("reserved") or [0, 0, 0, 0])[3]
             out.append((ox, oy, w, h, int(reserved * scale), scale))
         return out
@@ -213,6 +225,58 @@ class Toasts:
                     self.alpha(1)
 
 
+class Drag:
+    """Steam asked to be moved: the window follows the pointer (hyprland.lua
+    SteamMove) for as long as the mouse button that started it is held."""
+
+    def __init__(self, d, root):
+        self.d, self.root = d, root
+        self.atom = x.XInternAtom(d, b"_NET_WM_MOVERESIZE", False)
+        self.mask = 0               # the held button's mask while moving
+
+    @staticmethod
+    def lua(arg):
+        try:
+            subprocess.Popen(["hyprctl", "eval", f'SteamMove("{arg}")'],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError:
+            pass
+
+    def buttons(self):
+        r, c = ctypes.c_ulong(), ctypes.c_ulong()
+        rx, ry, wx, wy, m = (ctypes.c_int() for _ in range(5))
+        if not x.XQueryPointer(self.d, self.root, ctypes.byref(r), ctypes.byref(c),
+                               ctypes.byref(rx), ctypes.byref(ry), ctypes.byref(wx),
+                               ctypes.byref(wy), ctypes.byref(m)):
+            return 0
+        return m.value
+
+    def message(self, ev):
+        # XClientMessageEvent as longs: type, serial, send_event, display,
+        # window, message_type, format, data.l[0..4]
+        if ev[5] != self.atom:
+            return
+        win, direction, button = ev[4], ev[9], ev[10]
+        got = info(self.d, win)
+        if not got or got[1].lower() != "steam":
+            return
+        if direction == MOVERESIZE_MOVE:
+            # the button it was started with (1–5); 0 = any of them
+            self.mask = (1 << (7 + button)) if 1 <= button <= 5 else (0x1f << 8)
+            log(f"move 0x{win:x} {got[0]!r} (button {button})")
+            self.lua("start")
+        elif direction == MOVERESIZE_CANCEL and self.mask:
+            self.end()
+
+    def end(self):
+        self.mask = 0
+        self.lua("end")
+
+    def tick(self):
+        if self.mask and not self.buttons() & self.mask:
+            self.end()
+
+
 _screens = {"t": 0, "list": []}
 
 
@@ -243,12 +307,15 @@ def main():
     x.XFlush(d)
     ev = (ctypes.c_long * 24)()     # XEvent: 192 bytes
     toasts = Toasts(d)
+    drag = Drag(d, root)
     fd = x.XConnectionNumber(d)
     while True:
-        # wait for X events, but wake up now and then to line toasts up
+        # wait for X events, but wake up now and then to line toasts up –
+        # often while a move runs (to see the mouse button go up)
         if not x.XPending(d):
-            select.select([fd], [], [], 0.1)
+            select.select([fd], [], [], 0.015 if drag.mask else 0.1)
             toasts.tick()
+            drag.tick()
             continue
         x.XNextEvent(d, ev)
         kind = ev[0] & 0xffffffff
@@ -256,6 +323,8 @@ def main():
             # MapNotify / ConfigureNotify: type, serial, send_event, display,
             # event, window – the window is the 6th long
             toasts.event(ev[5], kind)
+        elif kind == ClientMessage:
+            drag.message(ev)
         elif kind == UnmapNotify:
             toasts.ours.pop(ev[5], None)
             toasts.settle.pop(ev[5], None)

@@ -5,8 +5,8 @@
 # the taskbar – and they were pushed up afterwards (flicker). Called by
 # hyprland.lua when a screen comes or goes and when an X11 window opens
 # (XWayland only starts with the first one).
-# X11 coordinates are real pixels (xwayland.force_zero_scaling), so the
-# taskbar's height (Hyprland: logical px) is multiplied by the screen scale.
+# X11 pixels per logical pixel: from the screen's height in both (1 when
+# Hyprland scales X11 apps, the screen's scale with force_zero_scaling).
 command -v xprop >/dev/null && command -v xrandr >/dev/null || exit 0
 [ -n "${DISPLAY:-}" ] || export DISPLAY=:0
 mons=$(hyprctl monitors -j 2>/dev/null) || exit 0
@@ -15,10 +15,10 @@ xr=$(xrandr --listmonitors 2>/dev/null | awk 'NR>1 {split($3,g,/[x+\/]/); print 
 [ -n "$xr" ] || exit 0
 read -r X0 Y0 X1 Y1 < <(
     while read -r name x y w h; do
-        r=$(jq -r --arg n "$name" '.[] | select(.name == $n) | "\(.reserved | join(" ")) \(.scale)"' <<<"$mons")
-        read -r rl rt rr rb sc <<<"${r:-0 0 0 0 1}"
-        awk -v x="$x" -v y="$y" -v w="$w" -v h="$h" -v l="$rl" -v t="$rt" -v r="$rr" -v b="$rb" -v s="$sc" \
-            'BEGIN { printf "%d %d %d %d\n", x + l*s, y + t*s, x + w - r*s, y + h - b*s }'
+        r=$(jq -r --arg n "$name" '.[] | select(.name == $n) | "\(.reserved | join(" ")) \((if .transform % 2 == 1 then .width else .height end) / .scale)"' <<<"$mons")
+        read -r rl rt rr rb lh <<<"${r:-0 0 0 0 $h}"
+        awk -v x="$x" -v y="$y" -v w="$w" -v h="$h" -v l="$rl" -v t="$rt" -v r="$rr" -v b="$rb" -v lh="$lh" \
+            'BEGIN { s = h / lh; printf "%d %d %d %d\n", x + l*s, y + t*s, x + w - r*s, y + h - b*s }'
     done <<<"$xr" | awk 'NR == 1 { a=$1; b=$2; c=$3; d=$4 }
         { if ($1<a) a=$1; if ($2<b) b=$2; if ($3>c) c=$3; if ($4>d) d=$4 }
         END { print a, b, c, d }')
