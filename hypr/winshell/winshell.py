@@ -5398,7 +5398,12 @@ class TaskView:
         self.cards = []
         clear(self.flow)
         mon_w = self.shell.switcher.monitor_size()[0]
-        per_line = max(1, min(len(self.items) or 1, int((mon_w * 0.9) // (self.CARD_W + 44))))
+        fit = max(1, int((mon_w * 0.9) // (self.CARD_W + 44)))
+        # as few rows as fit, the cards spread evenly over them, like Alt+Tab
+        # (5 windows: 3 + 2, 7: 4 + 3 – not 4 + 1 or 4 + 3 with a gap)
+        n = max(1, len(self.items))
+        rows = -(-n // fit)
+        per_line = -(-n // rows)
         self.flow.set_min_children_per_line(per_line)
         self.flow.set_max_children_per_line(per_line)
         for i, c in enumerate(self.items):
