@@ -351,6 +351,31 @@ def button(child, *classes, on_click=None, tooltip=None):
 CLICK_BOUNCE = 0.11     # s
 
 
+def hold_pressed(b, min_ms=110):
+    """A tap on the touchpad presses and releases within a few ms, too short
+    for :active to ever be drawn: the button keeps .pressing (style.css) for
+    at least min_ms, so a tap dips it like a full click."""
+    g = Gtk.GestureClick()
+    g.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+
+    def down(*_):
+        b._press_t0 = GLib.get_monotonic_time()
+        b.add_css_class("pressing")
+
+    def up(*_):
+        held = (GLib.get_monotonic_time() - getattr(b, "_press_t0", 0)) // 1000
+        if held < min_ms:
+            GLib.timeout_add(min_ms - held, lambda: b.remove_css_class("pressing") or False)
+        else:
+            b.remove_css_class("pressing")
+    g.connect("pressed", down)
+    g.connect("released", up)
+    g.connect("cancel", up)
+    g.connect("unpaired-release", up)
+    b.add_controller(g)
+    return b
+
+
 def _click_once(b, on_click):
     """The touchpad sometimes delivers one click twice, 50–65 ms apart
     (seen in the log: the speaker button muted and unmuted at once, every
@@ -8482,10 +8507,10 @@ class SecondaryTaskbar:
         bar = Gtk.CenterBox()
         bar.add_css_class("taskbar")
         center = Gtk.Box()
-        center.append(button(StartLogo(26), "tb-start", tooltip="Start",
+        center.append(hold_pressed(button(StartLogo(26), "tb-start", tooltip="Start",
                              on_click=lambda: (self.shell.flyouts_on(self.connector),
                                                setattr(self.shell, "start_click_at", time.monotonic()),
-                                               self.shell.start.toggle())))
+                                               self.shell.start.toggle()))))
         self.app_box = SlideBox()
         center.append(self.app_box)
         self.bar, self.center = bar, center
@@ -8963,6 +8988,7 @@ class Taskbar:
                                 on_click=lambda: (self.shell.flyouts_on(None),
                                                   setattr(self.shell, "start_click_at", time.monotonic()),
                                                   self.shell.start.toggle()))
+        hold_pressed(self.start_btn)            # a tap dips the logo as well
         center.append(self.start_btn)
         self.app_box = SlideBox()
         center.append(self.app_box)
